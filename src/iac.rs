@@ -39,7 +39,7 @@ impl InterfaceConfiguration {
 }
 
 /// A declarative desired configuration for a static route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StaticRouteConfiguration {
     /// Desired route.
     pub route: StaticRoute,

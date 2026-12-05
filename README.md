@@ -24,7 +24,9 @@ persistence, IaC tool dependencies, or async runtime.
 | Operation | Effect | Output |
 | --- | --- | --- |
 | `SetInterfaceState`, `SetInterfaceDescription` | Interface administrative state, description | `Change` |
-| `EnsureStaticRoute`, `RemoveStaticRoute` | The route exists / is absent | `Change` |
+| `EnsureVrf`, `RemoveVrf` | The VRF exists with exactly this route distinguisher, route targets and address families / is absent (refused while an interface is a member) | `Change` |
+| `SetInterfaceVrf` | The interface forwards in the global table or a named VRF | `Change` |
+| `EnsureStaticRoute`, `RemoveStaticRoute` | The route (global table or a VRF; address or discard next hop) exists with this distance and tag / no route with this identity remains | `Change` |
 | `EnsureBandwidthPolicy`, `RemoveBandwidthPolicy` | The policy exists on the device with exactly these limits / is absent | `Change` |
 | `AttachBandwidthPolicy`, `DetachBandwidthPolicy` | The predefined policy applies / no longer applies to an interface, scoped to all its traffic or to the traffic matching a named access list | `Change` |
 | `EnsureAccessList`, `RemoveAccessList` | The named access list exists with exactly these entries / is absent | `Change` |
@@ -33,6 +35,7 @@ persistence, IaC tool dependencies, or async runtime.
 | `GetBandwidthPolicy` | Read | `Option<BandwidthPolicy>` |
 | `GetInterfacePolicies` | Read: attached policies with their scopes, and the direct rate limit | `InterfacePolicies` |
 | `GetAccessList` | Read | `Option<AccessList>` |
+| `GetVrf` | Read | `Option<Vrf>` |
 
 A `BandwidthPolicy` is a validated `PolicyName` with `BandwidthLimits`: an
 ingress and/or egress `BandwidthLimit` (rate in bits per second, optional
@@ -251,8 +254,14 @@ types.
 - `InterfaceName` rejects empty names and control characters but preserves
   vendor-specific spelling.
 - `IpPrefix` validates IPv4 and IPv6 prefix lengths.
-- `StaticRoute` validates that its destination and next hop use the same IP
-  family.
+- `VrfName` accepts 1 to 32 ASCII letters, digits, `-`, `_` or `.`, starting
+  with a letter or digit; `Vrf` routes at least one `AddressFamily`, and its
+  route distinguisher and route targets are RFC 4364 `ExtendedCommunity`
+  values (`65000:100`, `192.0.2.1:7`, `4200000000:7`).
+- `StaticRoute` is a `StaticRouteKey` (VRF or global table, destination, and
+  an address or discard `NextHop` of the destination's family) with an
+  administrative distance and an optional tag. `RemoveStaticRoute` takes the
+  key, so several next hops for one destination stay separate routes.
 - `PolicyName` accepts 1 to 63 ASCII letters, digits, hyphens or underscores;
   `BandwidthPolicy` limits at least one direction.
 - Standard operations: see the table above.

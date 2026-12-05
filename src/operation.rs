@@ -2,7 +2,7 @@
 
 use crate::{
     AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, DeviceError, InterfaceName,
-    PolicyName, PolicyScope, StaticRoute,
+    PolicyName, PolicyScope, StaticRoute, StaticRouteKey, Vrf, VrfMembership, VrfName,
 };
 use std::future::Future;
 
@@ -170,8 +170,9 @@ impl SetInterfaceDescription {
     }
 }
 
-/// Imperative operation to ensure a static route exists.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Converging operation: the static route exists with this distance and tag.
+/// A route in a VRF needs the VRF to exist on the device.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnsureStaticRoute {
     /// Route to ensure.
     pub route: StaticRoute,
@@ -184,17 +185,84 @@ impl EnsureStaticRoute {
     }
 }
 
-/// Imperative operation to remove a static route.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Converging operation: no static route with this identity remains.
+/// Removing a missing route succeeds.
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RemoveStaticRoute {
-    /// Route to remove.
-    pub route: StaticRoute,
+    /// Identity of the route to remove.
+    pub route: StaticRouteKey,
 }
 
 impl RemoveStaticRoute {
     /// Creates the operation for one static route.
-    pub const fn new(route: StaticRoute) -> Self {
+    pub const fn new(route: StaticRouteKey) -> Self {
         Self { route }
+    }
+}
+
+/// Converging operation: the VRF exists with exactly this route
+/// distinguisher, these route targets and these address families.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnsureVrf {
+    /// Desired VRF.
+    pub vrf: Vrf,
+}
+
+impl EnsureVrf {
+    /// Creates the operation for one VRF.
+    pub const fn new(vrf: Vrf) -> Self {
+        Self { vrf }
+    }
+}
+
+/// Converging operation: the VRF and its static routes are absent. Removing a
+/// missing VRF succeeds; a driver refuses while an interface is a member, so
+/// no interface loses its addressing as a side effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoveVrf {
+    /// VRF to remove.
+    pub name: VrfName,
+}
+
+impl RemoveVrf {
+    /// Creates the operation for one VRF.
+    pub const fn new(name: VrfName) -> Self {
+        Self { name }
+    }
+}
+
+/// Converging operation: the interface forwards in this routing table. A
+/// named VRF must already exist. On most platforms moving an interface to
+/// another table removes its layer-3 addresses; the caller re-applies them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetInterfaceVrf {
+    /// Interface to place.
+    pub interface: InterfaceName,
+    /// Table it forwards in.
+    pub membership: VrfMembership,
+}
+
+impl SetInterfaceVrf {
+    /// Creates the operation for one interface.
+    pub const fn new(interface: InterfaceName, membership: VrfMembership) -> Self {
+        Self {
+            interface,
+            membership,
+        }
+    }
+}
+
+/// Read: a VRF as the device holds it, or `None` when absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetVrf {
+    /// VRF to read.
+    pub name: VrfName,
+}
+
+impl GetVrf {
+    /// Creates the read for one VRF.
+    pub const fn new(name: VrfName) -> Self {
+        Self { name }
     }
 }
 

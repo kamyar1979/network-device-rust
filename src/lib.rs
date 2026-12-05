@@ -164,7 +164,7 @@ pub use acl::{
 pub use connector::DriverConnector;
 pub use desired::{
     AccessListState, DESIRED_STATE_SCHEMA, DesiredState, DesiredStateRecorder, InterfaceState,
-    LimitState, NotDescribed, PolicyState, Presence,
+    LimitState, NotDescribed, PolicyState, Presence, StaticRouteState, VrfState,
 };
 pub use dynamic::{
     DeviceOperation, DeviceOutput, DynDriver, DynFuture, NeutralDriver, ProgramError, run,
@@ -176,17 +176,22 @@ pub use interface::{
 };
 pub use operation::{
     AdministrativeState, AttachBandwidthPolicy, DetachBandwidthPolicy, Driver, EnsureAccessList,
-    EnsureBandwidthPolicy, EnsureStaticRoute, Execute, GetAccessList, GetBandwidthPolicy,
-    GetInterfacePolicies, GetInterfaceState, OperationStep, RemoveAccessList,
-    RemoveBandwidthPolicy, RemoveInterfaceBandwidthLimit, RemoveStaticRoute, Run, Sequence,
-    SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState, operation,
+    EnsureBandwidthPolicy, EnsureStaticRoute, EnsureVrf, Execute, GetAccessList,
+    GetBandwidthPolicy, GetInterfacePolicies, GetInterfaceState, GetVrf, OperationStep,
+    RemoveAccessList, RemoveBandwidthPolicy, RemoveInterfaceBandwidthLimit, RemoveStaticRoute,
+    RemoveVrf, Run, Sequence, SetInterfaceBandwidthLimit, SetInterfaceDescription,
+    SetInterfaceState, SetInterfaceVrf, operation,
 };
 pub use qos::{
     BandwidthLimit, BandwidthLimits, BandwidthLimitsError, BandwidthPolicy, BitsPerSecond,
     BurstBytes, Change, InterfacePolicies, MAX_POLICY_NAME_LENGTH, PolicyAttachment, PolicyName,
     PolicyNameError, PolicyScope,
 };
-pub use routing::{StaticRoute, StaticRouteError};
+pub use routing::{
+    AddressFamily, DEFAULT_STATIC_DISTANCE, ExtendedCommunity, ExtendedCommunityError,
+    MAX_VRF_NAME_LENGTH, NextHop, StaticRoute, StaticRouteError, StaticRouteKey, Vrf, VrfError,
+    VrfMembership, VrfName, VrfNameError,
+};
 
 #[cfg(test)]
 mod tests {
@@ -405,6 +410,21 @@ mod tests {
     neutral_write!(SetInterfaceBandwidthLimit, "set_interface_bandwidth_limit");
     neutral_write!(EnsureAccessList, "ensure_access_list");
     neutral_write!(RemoveAccessList, "remove_access_list");
+    neutral_write!(EnsureVrf, "ensure_vrf");
+    neutral_write!(RemoveVrf, "remove_vrf");
+    neutral_write!(SetInterfaceVrf, "set_interface_vrf");
+
+    impl Execute<GetVrf> for NeutralTestDriver {
+        type Output = Option<Vrf>;
+
+        #[allow(clippy::manual_async_fn)]
+        fn execute<'a>(
+            &'a self,
+            _operation: GetVrf,
+        ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+            async move { self.record("get_vrf").map(|()| None) }
+        }
+    }
 
     impl Execute<GetAccessList> for NeutralTestDriver {
         type Output = Option<AccessList>;
@@ -593,7 +613,11 @@ mod tests {
     #[test]
     fn iac_backend_can_plan_and_apply_a_standard_resource() {
         let destination = "192.0.2.0/24".parse::<IpPrefix>().unwrap();
-        let route = StaticRoute::new(destination, IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))).unwrap();
+        let route = StaticRoute::new(
+            destination,
+            NextHop::Address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
+        )
+        .unwrap();
         let desired = StaticRouteConfiguration::new(route);
         let backend = TestIacBackend;
 

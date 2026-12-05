@@ -17,13 +17,16 @@ use crate::{
     RemoveBandwidthPolicy, RemoveInterfaceBandwidthLimit, RemoveStaticRoute,
     SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState, StaticRoute,
 };
+use crate::{
+    EnsureVrf, GetVrf, RemoveVrf, SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership, VrfName,
+};
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::future::Future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Schema identifier written into every rendered document.
-pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/1";
+pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/2";
 
 /// Whether an entry must exist or must be absent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -52,6 +55,24 @@ pub enum AccessListState {
     Absent,
 }
 
+/// A VRF that must exist exactly like this, or must be absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VrfState {
+    /// The VRF must exist exactly like this.
+    Present(Vrf),
+    /// The VRF must be absent.
+    Absent,
+}
+
+/// A static route that must exist with this distance and tag, or must be absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StaticRouteState {
+    /// The route must exist exactly like this.
+    Present(StaticRoute),
+    /// No route with this identity may remain.
+    Absent,
+}
+
 /// A direct interface rate limit that must exist with these limits, or must be absent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LimitState {
@@ -72,6 +93,8 @@ pub struct InterfaceState {
     pub attachments: BTreeMap<(PolicyName, PolicyScope), Presence>,
     /// Direct rate limit, for devices enforcing without policies.
     pub bandwidth_limit: Option<LimitState>,
+    /// Routing table the interface forwards in, when the program sets one.
+    pub vrf: Option<VrfMembership>,
 }
 
 /// The desired state of one device.
@@ -85,8 +108,10 @@ pub struct DesiredState {
     pub access_lists: BTreeMap<AccessListName, AccessListState>,
     /// Interfaces the program configures.
     pub interfaces: BTreeMap<InterfaceName, InterfaceState>,
-    /// Static routes that must exist or be absent.
-    pub static_routes: BTreeMap<StaticRoute, Presence>,
+    /// VRFs defined on (or removed from) the device.
+    pub vrfs: BTreeMap<VrfName, VrfState>,
+    /// Static routes that must exist or be absent, by identity.
+    pub static_routes: BTreeMap<StaticRouteKey, StaticRouteState>,
 }
 
 impl DesiredState {
@@ -148,6 +173,56 @@ impl DesiredState {
                 ),
             ),
             (
+                "vrfs",
+                Json::Array(
+                    self.vrfs
+                        .iter()
+                        .map(|(name, state)| match state {
+                            VrfState::Present(vrf) => Json::Object(vec![
+                                ("name", Json::from(name.as_str())),
+                                ("ensure", Json::from("present")),
+                                (
+                                    "route_distinguisher",
+                                    vrf.distinguisher()
+                                        .map_or(Json::Null, |rd| Json::String(rd.to_string())),
+                                ),
+                                (
+                                    "import_targets",
+                                    Json::Array(
+                                        vrf.imports()
+                                            .iter()
+                                            .map(|rt| Json::String(rt.to_string()))
+                                            .collect(),
+                                    ),
+                                ),
+                                (
+                                    "export_targets",
+                                    Json::Array(
+                                        vrf.exports()
+                                            .iter()
+                                            .map(|rt| Json::String(rt.to_string()))
+                                            .collect(),
+                                    ),
+                                ),
+                                (
+                                    "address_families",
+                                    Json::Array(
+                                        vrf.address_families()
+                                            .iter()
+                                            .map(|family| Json::from(family.as_str()))
+                                            .collect(),
+                                    ),
+                                ),
+                            ]),
+                            VrfState::Absent => Json::Object(vec![
+                                ("name", Json::from(name.as_str())),
+                                ("ensure", Json::from("absent")),
+                            ]),
+                        })
+                        .collect(),
+                ),
+            ),
+            (
                 "interfaces",
                 Json::Array(
                     self.interfaces
@@ -161,12 +236,36 @@ impl DesiredState {
                 Json::Array(
                     self.static_routes
                         .iter()
-                        .map(|(route, presence)| {
-                            Json::Object(vec![
-                                ("destination", Json::String(route.destination().to_string())),
-                                ("next_hop", Json::String(route.next_hop().to_string())),
-                                ("ensure", presence_json(*presence)),
-                            ])
+                        .map(|(key, state)| {
+                            let mut fields = vec![
+                                (
+                                    "vrf",
+                                    key.vrf().map_or(Json::Null, |vrf| Json::from(vrf.as_str())),
+                                ),
+                                ("destination", Json::String(key.destination().to_string())),
+                                ("next_hop", Json::String(key.next_hop().to_string())),
+                            ];
+                            match state {
+                                StaticRouteState::Present(route) => {
+                                    fields.push(("ensure", Json::from("present")));
+                                    fields.push((
+                                        "distance",
+                                        Json::Number(u64::from(
+                                            route.administrative_distance().get(),
+                                        )),
+                                    ));
+                                    fields.push((
+                                        "tag",
+                                        route
+                                            .route_tag()
+                                            .map_or(Json::Null, |tag| Json::Number(u64::from(tag))),
+                                    ));
+                                }
+                                StaticRouteState::Absent => {
+                                    fields.push(("ensure", Json::from("absent")));
+                                }
+                            }
+                            Json::Object(fields)
                         })
                         .collect(),
                 ),
@@ -266,6 +365,16 @@ fn interface_json(name: &InterfaceName, interface: &InterfaceState) -> Json {
                     ("egress", limit_json(limits.egress())),
                 ]),
                 Some(LimitState::Absent) => Json::Object(vec![("ensure", Json::from("absent"))]),
+            },
+        ),
+        (
+            "routing_table",
+            match &interface.vrf {
+                None => Json::Null,
+                Some(VrfMembership::Global) => Json::from("global"),
+                Some(VrfMembership::Vrf(name)) => {
+                    Json::Object(vec![("vrf", Json::from(name.as_str()))])
+                }
             },
         ),
     ])
@@ -391,14 +500,45 @@ recorded!(SetInterfaceDescription, |state, op| set(
 ));
 recorded!(EnsureStaticRoute, |state, op| put(
     &mut state.static_routes,
-    op.route,
-    Presence::Present
+    op.route.key().clone(),
+    StaticRouteState::Present(op.route)
 ));
 recorded!(RemoveStaticRoute, |state, op| put(
     &mut state.static_routes,
     op.route,
-    Presence::Absent
+    StaticRouteState::Absent
 ));
+recorded!(EnsureVrf, |state, op| put(
+    &mut state.vrfs,
+    op.vrf.name().clone(),
+    VrfState::Present(op.vrf)
+));
+recorded!(RemoveVrf, |state, op| put(
+    &mut state.vrfs,
+    op.name,
+    VrfState::Absent
+));
+recorded!(SetInterfaceVrf, |state, op| set(
+    &mut state.interface(&op.interface).vrf,
+    Some(op.membership)
+));
+
+impl Execute<GetVrf> for DesiredStateRecorder {
+    type Output = Option<Vrf>;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetVrf,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            Ok(match self.lock().vrfs.get(&operation.name) {
+                Some(VrfState::Present(vrf)) => Some(vrf.clone()),
+                _ => None,
+            })
+        }
+    }
+}
 recorded!(EnsureBandwidthPolicy, |state, op| put(
     &mut state.policies,
     op.policy.name.clone(),
@@ -685,9 +825,9 @@ mod tests {
                 "uplink \"A\"\tport",
             )),
             DeviceOperation::RemoveStaticRoute(RemoveStaticRoute::new(
-                StaticRoute::new(
+                crate::StaticRouteKey::new(
                     "198.51.100.0/24".parse().unwrap(),
-                    IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1)),
+                    crate::NextHop::Address(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
                 )
                 .unwrap(),
             )),
@@ -715,11 +855,63 @@ mod tests {
             interface.attachments[&(name("throttle"), list_scope())],
             Presence::Present
         );
-        assert_eq!(state.static_routes.values().next(), Some(&Presence::Absent));
+        assert_eq!(
+            state.static_routes.values().next(),
+            Some(&StaticRouteState::Absent)
+        );
         assert_eq!(
             state.access_lists[&list_name()],
             AccessListState::Present(list())
         );
+    }
+
+    #[test]
+    fn vrfs_their_routes_and_memberships_are_recorded() {
+        use crate::{
+            AddressFamily, EnsureVrf, GetVrf, NextHop, RemoveVrf, SetInterfaceVrf, Vrf,
+            VrfMembership, VrfName,
+        };
+        let blue = VrfName::new("blue").unwrap();
+        let vrf = Vrf::new(blue.clone(), [AddressFamily::Ipv4])
+            .unwrap()
+            .route_distinguisher("65000:1".parse().unwrap())
+            .import_targets(["65000:1".parse().unwrap()])
+            .export_targets(["65000:1".parse().unwrap()]);
+        let route = StaticRoute::new("10.0.0.0/8".parse().unwrap(), NextHop::Discard)
+            .unwrap()
+            .in_vrf(blue.clone())
+            .distance(std::num::NonZeroU8::new(250).unwrap());
+        let recorder = DesiredStateRecorder::new("pe-1");
+        let program = vec![
+            DeviceOperation::EnsureVrf(EnsureVrf::new(vrf.clone())),
+            DeviceOperation::EnsureStaticRoute(EnsureStaticRoute::new(route.clone())),
+            DeviceOperation::SetInterfaceVrf(SetInterfaceVrf::new(
+                port(),
+                VrfMembership::Vrf(blue.clone()),
+            )),
+            DeviceOperation::RemoveVrf(RemoveVrf::new(VrfName::new("red").unwrap())),
+            DeviceOperation::GetVrf(GetVrf::new(blue.clone())),
+        ];
+        let outputs = block_on(run(&recorder, program.clone())).unwrap();
+        assert_eq!(outputs[4], crate::DeviceOutput::Vrf(Some(vrf.clone())));
+        let again = block_on(run(&recorder, program)).unwrap();
+        assert!(again.iter().all(|output| output.writes() == 0));
+
+        let state = recorder.into_state();
+        assert_eq!(state.vrfs[&blue], VrfState::Present(vrf));
+        assert_eq!(
+            state.static_routes[route.key()],
+            StaticRouteState::Present(route.clone())
+        );
+        assert_eq!(
+            state.interfaces[&port()].vrf,
+            Some(VrfMembership::Vrf(blue))
+        );
+        let json = state.to_json();
+        assert!(json.contains("\"route_distinguisher\": \"65000:1\""));
+        assert!(json.contains("\"next_hop\": \"discard\""));
+        assert!(json.contains("\"distance\": 250"));
+        assert!(json.contains("\"routing_table\": {"));
     }
 
     #[test]
@@ -805,7 +997,7 @@ mod tests {
         ))
         .unwrap();
         let expected = r#"{
-  "schema": "network-device.desired-state/1",
+  "schema": "network-device.desired-state/2",
   "device": "leaf-1",
   "policies": [
     {
@@ -841,6 +1033,7 @@ mod tests {
       ]
     }
   ],
+  "vrfs": [],
   "interfaces": [
     {
       "name": "Ethernet1/1",
@@ -858,7 +1051,8 @@ mod tests {
           "ensure": "present"
         }
       ],
-      "bandwidth_limit": null
+      "bandwidth_limit": null,
+      "routing_table": null
     },
     {
       "name": "Ethernet1/2",
@@ -875,11 +1069,13 @@ mod tests {
           "rate_bps": 20000000,
           "burst_bytes": 1500000
         }
-      }
+      },
+      "routing_table": null
     }
   ],
   "static_routes": [
     {
+      "vrf": null,
       "destination": "198.51.100.0/24",
       "next_hop": "192.0.2.1",
       "ensure": "absent"
