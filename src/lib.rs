@@ -163,8 +163,8 @@ pub use acl::{
 };
 pub use connector::DriverConnector;
 pub use desired::{
-    AccessListState, DESIRED_STATE_SCHEMA, DesiredState, DesiredStateRecorder, InterfaceState,
-    LimitState, NotDescribed, PolicyState, Presence, StaticRouteState, VrfState,
+    AccessListState, AddressState, DESIRED_STATE_SCHEMA, DesiredState, DesiredStateRecorder,
+    InterfaceState, LimitState, NotDescribed, PolicyState, Presence, StaticRouteState, VrfState,
 };
 pub use dynamic::{
     DeviceOperation, DeviceOutput, DynDriver, DynFuture, NeutralDriver, ProgramError, run,
@@ -172,15 +172,17 @@ pub use dynamic::{
 pub use error::{DeviceError, ErrorKind, Unsupported};
 pub use iac::{IacBackend, InterfaceConfiguration, StaticRouteConfiguration};
 pub use interface::{
-    InterfaceName, InterfaceNameError, IpPrefix, IpPrefixError, IpPrefixParseError,
+    InterfaceAddress, InterfaceAddressError, InterfaceName, InterfaceNameError, IpPrefix,
+    IpPrefixError, IpPrefixParseError,
 };
 pub use operation::{
     AdministrativeState, AttachBandwidthPolicy, DetachBandwidthPolicy, Driver, EnsureAccessList,
-    EnsureBandwidthPolicy, EnsureStaticRoute, EnsureVrf, Execute, GetAccessList,
-    GetBandwidthPolicy, GetInterfacePolicies, GetInterfaceState, GetVrf, OperationStep,
-    RemoveAccessList, RemoveBandwidthPolicy, RemoveInterfaceBandwidthLimit, RemoveStaticRoute,
-    RemoveVrf, Run, Sequence, SetInterfaceBandwidthLimit, SetInterfaceDescription,
-    SetInterfaceState, SetInterfaceVrf, operation,
+    EnsureBandwidthPolicy, EnsureInterfaceAddress, EnsureStaticRoute, EnsureVrf, Execute,
+    GetAccessList, GetBandwidthPolicy, GetInterfaceAddresses, GetInterfacePolicies,
+    GetInterfaceState, GetVrf, OperationStep, RemoveAccessList, RemoveBandwidthPolicy,
+    RemoveInterfaceAddress, RemoveInterfaceBandwidthLimit, RemoveStaticRoute, RemoveVrf, Run,
+    Sequence, SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState,
+    SetInterfaceVrf, operation,
 };
 pub use qos::{
     BandwidthLimit, BandwidthLimits, BandwidthLimitsError, BandwidthPolicy, BitsPerSecond,
@@ -413,6 +415,20 @@ mod tests {
     neutral_write!(EnsureVrf, "ensure_vrf");
     neutral_write!(RemoveVrf, "remove_vrf");
     neutral_write!(SetInterfaceVrf, "set_interface_vrf");
+    neutral_write!(EnsureInterfaceAddress, "ensure_interface_address");
+    neutral_write!(RemoveInterfaceAddress, "remove_interface_address");
+
+    impl Execute<GetInterfaceAddresses> for NeutralTestDriver {
+        type Output = Vec<InterfaceAddress>;
+
+        #[allow(clippy::manual_async_fn)]
+        fn execute<'a>(
+            &'a self,
+            _operation: GetInterfaceAddresses,
+        ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+            async move { self.record("get_interface_addresses").map(|()| Vec::new()) }
+        }
+    }
 
     impl Execute<GetVrf> for NeutralTestDriver {
         type Output = Option<Vrf>;

@@ -26,6 +26,7 @@ persistence, IaC tool dependencies, or async runtime.
 | `SetInterfaceState`, `SetInterfaceDescription` | Interface administrative state, description | `Change` |
 | `EnsureVrf`, `RemoveVrf` | The VRF exists with exactly this route distinguisher, route targets and address families / is absent (refused while an interface is a member) | `Change` |
 | `SetInterfaceVrf` | The interface forwards in the global table or a named VRF | `Change` |
+| `EnsureInterfaceAddress`, `RemoveInterfaceAddress` | The interface holds this address in its current routing table (a primary IPv4 address replaces the current primary) / no longer holds this IP address (refused for a primary while secondaries remain) | `Change` |
 | `EnsureStaticRoute`, `RemoveStaticRoute` | The route (global table or a VRF; address or discard next hop) exists with this distance and tag / no route with this identity remains | `Change` |
 | `EnsureBandwidthPolicy`, `RemoveBandwidthPolicy` | The policy exists on the device with exactly these limits / is absent | `Change` |
 | `AttachBandwidthPolicy`, `DetachBandwidthPolicy` | The predefined policy applies / no longer applies to an interface, scoped to all its traffic or to the traffic matching a named access list | `Change` |
@@ -36,10 +37,17 @@ persistence, IaC tool dependencies, or async runtime.
 | `GetInterfacePolicies` | Read: attached policies with their scopes, and the direct rate limit | `InterfacePolicies` |
 | `GetAccessList` | Read | `Option<AccessList>` |
 | `GetVrf` | Read | `Option<Vrf>` |
+| `GetInterfaceAddresses` | Read: the interface's addresses in its current routing table | `Vec<InterfaceAddress>` |
 
 A `BandwidthPolicy` is a validated `PolicyName` with `BandwidthLimits`: an
 ingress and/or egress `BandwidthLimit` (rate in bits per second, optional
 burst in bytes). `Change` is `Unchanged` or `Changed { writes }`.
+
+An `InterfaceAddress` is an interface's own unicast address with the prefix
+length of its connected network (`192.0.2.1/24`); an IPv4 address is primary
+or secondary (`198.51.100.1/24 secondary`), an IPv6 address has no role. On
+most platforms moving an interface to another routing table removes its
+addresses, so a program sets the VRF first and the addresses after it.
 
 An `AccessList` is a caller-named list of permit entries, each matching IP
 traffic by source and/or destination prefix.
@@ -94,7 +102,7 @@ std::fs::write("leaf-1.json", recorder.into_state().to_json())?;
 ```
 
 `DesiredState::to_json` renders a neutral document with the schema
-`network-device.desired-state/1`: pretty-printed JSON with fixed key order
+`network-device.desired-state/3`: pretty-printed JSON with fixed key order
 and sorted entries, so the same state always renders the same bytes and
 changes diff cleanly. Tool-specific IaC (Terraform, Ansible, vendor
 templates) is generated from this document or from `DesiredState` by an

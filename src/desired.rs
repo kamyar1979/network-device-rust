@@ -18,15 +18,18 @@ use crate::{
     SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState, StaticRoute,
 };
 use crate::{
-    EnsureVrf, GetVrf, RemoveVrf, SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership, VrfName,
+    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetVrf, InterfaceAddress,
+    RemoveInterfaceAddress, RemoveVrf, SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership,
+    VrfName,
 };
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::future::Future;
+use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Schema identifier written into every rendered document.
-pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/2";
+pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/3";
 
 /// Whether an entry must exist or must be absent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -73,6 +76,16 @@ pub enum StaticRouteState {
     Absent,
 }
 
+/// An interface address that must be configured with this prefix length and
+/// role, or must be absent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AddressState {
+    /// The interface must hold the address exactly like this.
+    Present(InterfaceAddress),
+    /// The interface must not hold the address.
+    Absent,
+}
+
 /// A direct interface rate limit that must exist with these limits, or must be absent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LimitState {
@@ -95,6 +108,8 @@ pub struct InterfaceState {
     pub bandwidth_limit: Option<LimitState>,
     /// Routing table the interface forwards in, when the program sets one.
     pub vrf: Option<VrfMembership>,
+    /// Layer-3 addresses that must be configured or absent, by IP address.
+    pub addresses: BTreeMap<IpAddr, AddressState>,
 }
 
 /// The desired state of one device.
@@ -377,6 +392,37 @@ fn interface_json(name: &InterfaceName, interface: &InterfaceState) -> Json {
                 }
             },
         ),
+        (
+            "addresses",
+            Json::Array(
+                interface
+                    .addresses
+                    .iter()
+                    .map(|(address, state)| match state {
+                        AddressState::Present(present) => Json::Object(vec![
+                            ("address", Json::from(address.to_string().as_str())),
+                            ("ensure", Json::from("present")),
+                            (
+                                "prefix_length",
+                                Json::Number(u64::from(present.prefix_length())),
+                            ),
+                            (
+                                "role",
+                                match (address.is_ipv4(), present.is_secondary()) {
+                                    (false, _) => Json::Null,
+                                    (true, false) => Json::from("primary"),
+                                    (true, true) => Json::from("secondary"),
+                                },
+                            ),
+                        ]),
+                        AddressState::Absent => Json::Object(vec![
+                            ("address", Json::from(address.to_string().as_str())),
+                            ("ensure", Json::from("absent")),
+                        ]),
+                    })
+                    .collect(),
+            ),
+        ),
     ])
 }
 
@@ -522,6 +568,61 @@ recorded!(SetInterfaceVrf, |state, op| set(
     &mut state.interface(&op.interface).vrf,
     Some(op.membership)
 ));
+
+recorded!(EnsureInterfaceAddress, |state, op| {
+    let addresses = &mut state.interface(&op.interface).addresses;
+    let mut changed = false;
+    if op.address.is_primary_ipv4() {
+        // An interface has one primary IPv4 address: the new one replaces it.
+        for (address, entry) in addresses.iter_mut() {
+            if *address != op.address.address()
+                && matches!(entry, AddressState::Present(other) if other.is_primary_ipv4())
+            {
+                *entry = AddressState::Absent;
+                changed = true;
+            }
+        }
+    }
+    put(
+        addresses,
+        op.address.address(),
+        AddressState::Present(op.address),
+    ) || changed
+});
+recorded!(RemoveInterfaceAddress, |state, op| put(
+    &mut state.interface(&op.interface).addresses,
+    op.address,
+    AddressState::Absent
+));
+
+impl Execute<GetInterfaceAddresses> for DesiredStateRecorder {
+    type Output = Vec<InterfaceAddress>;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetInterfaceAddresses,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            let state = self.lock();
+            let addresses = state
+                .interfaces
+                .get(&operation.interface)
+                .map(|interface| &interface.addresses)
+                .filter(|addresses| !addresses.is_empty())
+                .ok_or_else(|| NotDescribed {
+                    what: format!("the addresses of {}", operation.interface),
+                })?;
+            Ok(addresses
+                .values()
+                .filter_map(|state| match state {
+                    AddressState::Present(address) => Some(*address),
+                    AddressState::Absent => None,
+                })
+                .collect())
+        }
+    }
+}
 
 impl Execute<GetVrf> for DesiredStateRecorder {
     type Output = Option<Vrf>;
@@ -915,6 +1016,58 @@ mod tests {
     }
 
     #[test]
+    fn a_primary_address_replaces_the_previous_primary() {
+        use crate::{
+            EnsureInterfaceAddress, GetInterfaceAddresses, InterfaceAddress, RemoveInterfaceAddress,
+        };
+        let address = |text: &str| text.parse::<InterfaceAddress>().unwrap();
+        let recorder = DesiredStateRecorder::new("pe-1");
+        let ensure = |text: &str| {
+            DeviceOperation::EnsureInterfaceAddress(EnsureInterfaceAddress::new(
+                port(),
+                address(text),
+            ))
+        };
+        let outputs = block_on(run(
+            &recorder,
+            vec![
+                ensure("192.0.2.1/24"),
+                ensure("198.51.100.1/24 secondary"),
+                ensure("2001:db8::1/64"),
+                ensure("203.0.113.1/24"),
+                DeviceOperation::RemoveInterfaceAddress(RemoveInterfaceAddress::new(
+                    port(),
+                    "2001:db8::1".parse().unwrap(),
+                )),
+                DeviceOperation::GetInterfaceAddresses(GetInterfaceAddresses::new(port())),
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            outputs[5],
+            crate::DeviceOutput::InterfaceAddresses(vec![
+                address("198.51.100.1/24 secondary"),
+                address("203.0.113.1/24"),
+            ])
+        );
+        let again = block_on(run(&recorder, vec![ensure("203.0.113.1/24")])).unwrap();
+        assert_eq!(again[0].writes(), 0);
+
+        let state = recorder.into_state();
+        let addresses = &state.interfaces[&port()].addresses;
+        assert_eq!(
+            addresses[&"192.0.2.1".parse::<IpAddr>().unwrap()],
+            AddressState::Absent,
+            "the replaced primary must be removed"
+        );
+        let json = state.to_json();
+        assert!(json.contains("\"role\": \"secondary\""));
+        assert!(json.contains("\"prefix_length\": 24"));
+        let compact: String = json.split_whitespace().collect();
+        assert!(compact.contains("\"address\":\"2001:db8::1\",\"ensure\":\"absent\""));
+    }
+
+    #[test]
     fn recording_converges_and_later_operations_win() {
         let recorder = DesiredStateRecorder::new("leaf-1");
         block_on(run(&recorder, program())).unwrap();
@@ -997,7 +1150,7 @@ mod tests {
         ))
         .unwrap();
         let expected = r#"{
-  "schema": "network-device.desired-state/2",
+  "schema": "network-device.desired-state/3",
   "device": "leaf-1",
   "policies": [
     {
@@ -1052,7 +1205,8 @@ mod tests {
         }
       ],
       "bandwidth_limit": null,
-      "routing_table": null
+      "routing_table": null,
+      "addresses": []
     },
     {
       "name": "Ethernet1/2",
@@ -1070,7 +1224,8 @@ mod tests {
           "burst_bytes": 1500000
         }
       },
-      "routing_table": null
+      "routing_table": null,
+      "addresses": []
     }
   ],
   "static_routes": [

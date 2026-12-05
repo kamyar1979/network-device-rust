@@ -1,10 +1,12 @@
 //! Typed imperative operations and their embedded DSL composition.
 
 use crate::{
-    AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, DeviceError, InterfaceName,
-    PolicyName, PolicyScope, StaticRoute, StaticRouteKey, Vrf, VrfMembership, VrfName,
+    AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, DeviceError, InterfaceAddress,
+    InterfaceName, PolicyName, PolicyScope, StaticRoute, StaticRouteKey, Vrf, VrfMembership,
+    VrfName,
 };
 use std::future::Future;
+use std::net::IpAddr;
 
 /// A device driver capable of executing one or more typed operations.
 pub trait Driver: Send + Sync {
@@ -249,6 +251,58 @@ impl SetInterfaceVrf {
             interface,
             membership,
         }
+    }
+}
+
+/// Converging operation: the address is configured on the interface in its
+/// current routing table. An interface has one primary IPv4 address, so a
+/// primary replaces the current one; an address already present with another
+/// role takes the requested role. The interface must route (layer 3).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnsureInterfaceAddress {
+    /// Interface to address.
+    pub interface: InterfaceName,
+    /// Address it must hold.
+    pub address: InterfaceAddress,
+}
+
+impl EnsureInterfaceAddress {
+    /// Creates the operation for one interface address.
+    pub const fn new(interface: InterfaceName, address: InterfaceAddress) -> Self {
+        Self { interface, address }
+    }
+}
+
+/// Converging operation: the interface no longer holds this IP address, with
+/// any prefix length; removing a missing address succeeds. A driver refuses
+/// to remove the primary IPv4 address while secondary ones remain.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoveInterfaceAddress {
+    /// Interface to change.
+    pub interface: InterfaceName,
+    /// Address to remove.
+    pub address: IpAddr,
+}
+
+impl RemoveInterfaceAddress {
+    /// Creates the operation for one interface address.
+    pub const fn new(interface: InterfaceName, address: IpAddr) -> Self {
+        Self { interface, address }
+    }
+}
+
+/// Read: the layer-3 addresses of an interface, sorted, in its current
+/// routing table.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetInterfaceAddresses {
+    /// Interface to read.
+    pub interface: InterfaceName,
+}
+
+impl GetInterfaceAddresses {
+    /// Creates the read for one interface.
+    pub const fn new(interface: InterfaceName) -> Self {
+        Self { interface }
     }
 }
 

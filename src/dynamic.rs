@@ -14,7 +14,10 @@ use crate::{
     RemoveInterfaceBandwidthLimit, RemoveStaticRoute, SetInterfaceBandwidthLimit,
     SetInterfaceDescription, SetInterfaceState,
 };
-use crate::{EnsureVrf, GetVrf, RemoveVrf, SetInterfaceVrf, Vrf};
+use crate::{
+    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetVrf, InterfaceAddress,
+    RemoveInterfaceAddress, RemoveVrf, SetInterfaceVrf, Vrf,
+};
 use std::error::Error;
 use std::fmt;
 use std::future::Future;
@@ -63,6 +66,12 @@ pub enum DeviceOperation {
     SetInterfaceVrf(SetInterfaceVrf),
     /// See [`GetVrf`].
     GetVrf(GetVrf),
+    /// See [`EnsureInterfaceAddress`].
+    EnsureInterfaceAddress(EnsureInterfaceAddress),
+    /// See [`RemoveInterfaceAddress`].
+    RemoveInterfaceAddress(RemoveInterfaceAddress),
+    /// See [`GetInterfaceAddresses`].
+    GetInterfaceAddresses(GetInterfaceAddresses),
 }
 
 impl DeviceOperation {
@@ -89,6 +98,9 @@ impl DeviceOperation {
             Self::RemoveVrf(_) => "remove_vrf",
             Self::SetInterfaceVrf(_) => "set_interface_vrf",
             Self::GetVrf(_) => "get_vrf",
+            Self::EnsureInterfaceAddress(_) => "ensure_interface_address",
+            Self::RemoveInterfaceAddress(_) => "remove_interface_address",
+            Self::GetInterfaceAddresses(_) => "get_interface_addresses",
         }
     }
 
@@ -101,6 +113,7 @@ impl DeviceOperation {
                 | Self::GetInterfacePolicies(_)
                 | Self::GetAccessList(_)
                 | Self::GetVrf(_)
+                | Self::GetInterfaceAddresses(_)
         )
     }
 }
@@ -120,6 +133,8 @@ pub enum DeviceOutput {
     AccessList(Option<AccessList>),
     /// Result of [`GetVrf`]; `None` when the VRF is absent.
     Vrf(Option<Vrf>),
+    /// Result of [`GetInterfaceAddresses`].
+    InterfaceAddresses(Vec<InterfaceAddress>),
 }
 
 impl DeviceOutput {
@@ -169,6 +184,9 @@ pub trait NeutralDriver:
     + Execute<RemoveVrf, Output = Change>
     + Execute<SetInterfaceVrf, Output = Change>
     + Execute<GetVrf, Output = Option<Vrf>>
+    + Execute<EnsureInterfaceAddress, Output = Change>
+    + Execute<RemoveInterfaceAddress, Output = Change>
+    + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
 {
 }
 
@@ -194,6 +212,9 @@ impl<T> NeutralDriver for T where
         + Execute<RemoveVrf, Output = Change>
         + Execute<SetInterfaceVrf, Output = Change>
         + Execute<GetVrf, Output = Option<Vrf>>
+        + Execute<EnsureInterfaceAddress, Output = Change>
+        + Execute<RemoveInterfaceAddress, Output = Change>
+        + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
 {
 }
 
@@ -323,6 +344,24 @@ impl<T: NeutralDriver> DynDriver for T {
                     .await
                     .map(DeviceOutput::Vrf)
                     .map_err(boxed),
+                DeviceOperation::EnsureInterfaceAddress(operation) => {
+                    Execute::<EnsureInterfaceAddress>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::RemoveInterfaceAddress(operation) => {
+                    Execute::<RemoveInterfaceAddress>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::GetInterfaceAddresses(operation) => {
+                    Execute::<GetInterfaceAddresses>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::InterfaceAddresses)
+                        .map_err(boxed)
+                }
             }
         })
     }

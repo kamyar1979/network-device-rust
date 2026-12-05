@@ -181,9 +181,228 @@ impl fmt::Display for IpPrefixParseError {
 
 impl std::error::Error for IpPrefixParseError {}
 
+/// A layer-3 address of an interface: the interface's own IP address and the
+/// prefix length of its connected network (host bits are expected).
+///
+/// An IPv4 interface has one primary address and any number of secondary
+/// ones; IPv6 addresses have no such role.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct InterfaceAddress {
+    address: IpAddr,
+    prefix_length: u8,
+    secondary: bool,
+}
+
+impl InterfaceAddress {
+    /// Creates an IPv6 address or the primary IPv4 address of an interface.
+    pub fn new(address: IpAddr, prefix_length: u8) -> Result<Self, InterfaceAddressError> {
+        let maximum = match address {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if prefix_length == 0 || prefix_length > maximum {
+            return Err(InterfaceAddressError::PrefixLength {
+                prefix_length,
+                maximum,
+            });
+        }
+        if address.is_unspecified() || address.is_multicast() || address.is_loopback() {
+            return Err(InterfaceAddressError::NotUnicast);
+        }
+        if let IpAddr::V4(v4) = address
+            && prefix_length <= 30
+        {
+            let host_mask = u32::MAX >> prefix_length;
+            let host = u32::from(v4) & host_mask;
+            if host == 0 || host == host_mask {
+                return Err(InterfaceAddressError::NetworkOrBroadcast);
+            }
+        }
+        Ok(Self {
+            address,
+            prefix_length,
+            secondary: false,
+        })
+    }
+
+    /// Creates a secondary IPv4 address; IPv6 addresses have no secondaries.
+    pub fn new_secondary(
+        address: IpAddr,
+        prefix_length: u8,
+    ) -> Result<Self, InterfaceAddressError> {
+        if address.is_ipv6() {
+            return Err(InterfaceAddressError::SecondaryIpv6);
+        }
+        Ok(Self {
+            secondary: true,
+            ..Self::new(address, prefix_length)?
+        })
+    }
+
+    /// Returns the interface's own address.
+    pub const fn address(self) -> IpAddr {
+        self.address
+    }
+
+    /// Returns the prefix length of the connected network.
+    pub const fn prefix_length(self) -> u8 {
+        self.prefix_length
+    }
+
+    /// Whether this is a secondary IPv4 address.
+    pub const fn is_secondary(self) -> bool {
+        self.secondary
+    }
+
+    /// Whether this is the primary IPv4 address of its interface.
+    pub const fn is_primary_ipv4(self) -> bool {
+        self.address.is_ipv4() && !self.secondary
+    }
+
+    /// Returns the connected network, with the host bits cleared.
+    pub fn network(self) -> IpPrefix {
+        let address = match self.address {
+            IpAddr::V4(v4) => IpAddr::V4(
+                (u32::from(v4)
+                    & u32::MAX
+                        .checked_shl(32 - u32::from(self.prefix_length))
+                        .unwrap_or(0))
+                .into(),
+            ),
+            IpAddr::V6(v6) => IpAddr::V6(
+                (u128::from(v6)
+                    & u128::MAX
+                        .checked_shl(128 - u32::from(self.prefix_length))
+                        .unwrap_or(0))
+                .into(),
+            ),
+        };
+        IpPrefix {
+            address,
+            prefix_length: self.prefix_length,
+        }
+    }
+}
+
+/// Parses `address/length` as an IPv6 or primary IPv4 address; append
+/// ` secondary` for a secondary IPv4 address.
+impl FromStr for InterfaceAddress {
+    type Err = InterfaceAddressError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let (value, secondary) = match value.strip_suffix(" secondary") {
+            Some(value) => (value, true),
+            None => (value, false),
+        };
+        let prefix = value
+            .parse::<IpPrefix>()
+            .map_err(InterfaceAddressError::Parse)?;
+        if secondary {
+            Self::new_secondary(prefix.address, prefix.prefix_length)
+        } else {
+            Self::new(prefix.address, prefix.prefix_length)
+        }
+    }
+}
+
+impl fmt::Display for InterfaceAddress {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}/{}", self.address, self.prefix_length)?;
+        if self.secondary {
+            formatter.write_str(" secondary")?;
+        }
+        Ok(())
+    }
+}
+
+/// Validation errors for [`InterfaceAddress`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterfaceAddressError {
+    /// The prefix length is zero or exceeds the address family's maximum.
+    PrefixLength {
+        /// Supplied prefix length.
+        prefix_length: u8,
+        /// Maximum permitted prefix length.
+        maximum: u8,
+    },
+    /// The address is unspecified, loopback or multicast.
+    NotUnicast,
+    /// An IPv4 address is the network or broadcast address of its prefix.
+    NetworkOrBroadcast,
+    /// IPv6 addresses cannot be secondary.
+    SecondaryIpv6,
+    /// The text is not `address/length`.
+    Parse(IpPrefixParseError),
+}
+
+impl fmt::Display for InterfaceAddressError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PrefixLength {
+                prefix_length,
+                maximum,
+            } => write!(
+                formatter,
+                "interface prefix length {prefix_length} must be 1 through {maximum}"
+            ),
+            Self::NotUnicast => {
+                formatter.write_str("an interface address must be a unicast host address")
+            }
+            Self::NetworkOrBroadcast => formatter.write_str(
+                "an IPv4 interface address must not be its network or broadcast address",
+            ),
+            Self::SecondaryIpv6 => formatter.write_str("only IPv4 addresses can be secondary"),
+            Self::Parse(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl std::error::Error for InterfaceAddressError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_addresses_are_unicast_hosts_of_their_network() {
+        let primary: InterfaceAddress = "192.0.2.1/24".parse().unwrap();
+        assert!(primary.is_primary_ipv4());
+        assert_eq!(primary.network().to_string(), "192.0.2.0/24");
+        let secondary: InterfaceAddress = "198.51.100.9/30 secondary".parse().unwrap();
+        assert!(secondary.is_secondary());
+        assert_eq!(secondary.to_string(), "198.51.100.9/30 secondary");
+        let v6: InterfaceAddress = "2001:db8:1::1/64".parse().unwrap();
+        assert!(!v6.is_primary_ipv4());
+        assert_eq!(v6.network().to_string(), "2001:db8:1::/64");
+        assert_eq!(
+            "192.0.2.1/31"
+                .parse::<InterfaceAddress>()
+                .unwrap()
+                .network()
+                .to_string(),
+            "192.0.2.0/31"
+        );
+        assert_eq!(
+            "192.0.2.0/24".parse::<InterfaceAddress>(),
+            Err(InterfaceAddressError::NetworkOrBroadcast)
+        );
+        assert_eq!(
+            "192.0.2.255/24".parse::<InterfaceAddress>(),
+            Err(InterfaceAddressError::NetworkOrBroadcast)
+        );
+        assert_eq!(
+            "2001:db8::1/64 secondary".parse::<InterfaceAddress>(),
+            Err(InterfaceAddressError::SecondaryIpv6)
+        );
+        assert_eq!(
+            "224.0.0.1/24".parse::<InterfaceAddress>(),
+            Err(InterfaceAddressError::NotUnicast)
+        );
+        assert!(matches!(
+            "192.0.2.1/0".parse::<InterfaceAddress>(),
+            Err(InterfaceAddressError::PrefixLength { .. })
+        ));
+    }
 
     #[test]
     fn interface_names_reject_empty_and_control_characters() {
