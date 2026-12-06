@@ -2,8 +2,8 @@
 
 use crate::{
     AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, DeviceError, InterfaceAddress,
-    InterfaceName, PolicyName, PolicyScope, StaticRoute, StaticRouteKey, Vrf, VrfMembership,
-    VrfName,
+    InterfaceName, PolicyName, PolicyScope, StaticRoute, StaticRouteKey, SwitchPortMode, Vlan,
+    VlanId, Vrf, VrfMembership, VrfName,
 };
 use std::future::Future;
 use std::net::IpAddr;
@@ -185,6 +185,82 @@ pub struct GetInterfaceLayer {
 
 impl GetInterfaceLayer {
     /// Creates the read for one interface.
+    pub const fn new(interface: InterfaceName) -> Self {
+        Self { interface }
+    }
+}
+
+/// Converging operation: the VLAN exists with exactly this name (or none).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnsureVlan {
+    /// Desired VLAN.
+    pub vlan: Vlan,
+}
+
+impl EnsureVlan {
+    /// Creates the operation for one VLAN.
+    pub const fn new(vlan: Vlan) -> Self {
+        Self { vlan }
+    }
+}
+
+/// Converging operation: the VLAN is absent. Removing a missing VLAN
+/// succeeds; a driver refuses the default VLAN and VLANs its platform
+/// reserves. Ports still carrying the VLAN stop forwarding it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoveVlan {
+    /// VLAN to remove.
+    pub id: VlanId,
+}
+
+impl RemoveVlan {
+    /// Creates the operation for one VLAN.
+    pub const fn new(id: VlanId) -> Self {
+        Self { id }
+    }
+}
+
+/// Read: a VLAN as the device holds it, or `None` when absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetVlan {
+    /// VLAN to read.
+    pub id: VlanId,
+}
+
+impl GetVlan {
+    /// Creates the read for one VLAN.
+    pub const fn new(id: VlanId) -> Self {
+        Self { id }
+    }
+}
+
+/// Converging operation: the switch port carries VLANs in this mode. The port
+/// must be switched ([`InterfaceLayer::Switched`]) and an access VLAN must
+/// exist; a driver refuses otherwise rather than changing the port's layer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetSwitchPort {
+    /// Switch port to change.
+    pub interface: InterfaceName,
+    /// How it carries VLANs.
+    pub mode: SwitchPortMode,
+}
+
+impl SetSwitchPort {
+    /// Creates the operation for one switch port.
+    pub const fn new(interface: InterfaceName, mode: SwitchPortMode) -> Self {
+        Self { interface, mode }
+    }
+}
+
+/// Read: how a switch port carries VLANs. A driver refuses a routed port.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetSwitchPort {
+    /// Switch port to read.
+    pub interface: InterfaceName,
+}
+
+impl GetSwitchPort {
+    /// Creates the read for one switch port.
     pub const fn new(interface: InterfaceName) -> Self {
         Self { interface }
     }

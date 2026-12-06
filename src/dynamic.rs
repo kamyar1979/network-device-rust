@@ -19,6 +19,7 @@ use crate::{
     InterfaceAddress, InterfaceLayer, RemoveInterfaceAddress, RemoveVrf, SetInterfaceLayer,
     SetInterfaceVrf, Vrf,
 };
+use crate::{EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetSwitchPort, SwitchPortMode, Vlan};
 use std::error::Error;
 use std::fmt;
 use std::future::Future;
@@ -77,6 +78,16 @@ pub enum DeviceOperation {
     SetInterfaceLayer(SetInterfaceLayer),
     /// See [`GetInterfaceLayer`].
     GetInterfaceLayer(GetInterfaceLayer),
+    /// See [`EnsureVlan`].
+    EnsureVlan(EnsureVlan),
+    /// See [`RemoveVlan`].
+    RemoveVlan(RemoveVlan),
+    /// See [`GetVlan`].
+    GetVlan(GetVlan),
+    /// See [`SetSwitchPort`].
+    SetSwitchPort(SetSwitchPort),
+    /// See [`GetSwitchPort`].
+    GetSwitchPort(GetSwitchPort),
 }
 
 impl DeviceOperation {
@@ -108,6 +119,11 @@ impl DeviceOperation {
             Self::GetInterfaceAddresses(_) => "get_interface_addresses",
             Self::SetInterfaceLayer(_) => "set_interface_layer",
             Self::GetInterfaceLayer(_) => "get_interface_layer",
+            Self::EnsureVlan(_) => "ensure_vlan",
+            Self::RemoveVlan(_) => "remove_vlan",
+            Self::GetVlan(_) => "get_vlan",
+            Self::SetSwitchPort(_) => "set_switch_port",
+            Self::GetSwitchPort(_) => "get_switch_port",
         }
     }
 
@@ -122,6 +138,8 @@ impl DeviceOperation {
                 | Self::GetVrf(_)
                 | Self::GetInterfaceAddresses(_)
                 | Self::GetInterfaceLayer(_)
+                | Self::GetVlan(_)
+                | Self::GetSwitchPort(_)
         )
     }
 }
@@ -145,6 +163,10 @@ pub enum DeviceOutput {
     InterfaceAddresses(Vec<InterfaceAddress>),
     /// Result of [`GetInterfaceLayer`].
     InterfaceLayer(InterfaceLayer),
+    /// Result of [`GetVlan`]; `None` when the VLAN is absent.
+    Vlan(Option<Vlan>),
+    /// Result of [`GetSwitchPort`].
+    SwitchPort(SwitchPortMode),
 }
 
 impl DeviceOutput {
@@ -199,6 +221,11 @@ pub trait NeutralDriver:
     + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
     + Execute<SetInterfaceLayer, Output = Change>
     + Execute<GetInterfaceLayer, Output = InterfaceLayer>
+    + Execute<EnsureVlan, Output = Change>
+    + Execute<RemoveVlan, Output = Change>
+    + Execute<GetVlan, Output = Option<Vlan>>
+    + Execute<SetSwitchPort, Output = Change>
+    + Execute<GetSwitchPort, Output = SwitchPortMode>
 {
 }
 
@@ -229,6 +256,11 @@ impl<T> NeutralDriver for T where
         + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
         + Execute<SetInterfaceLayer, Output = Change>
         + Execute<GetInterfaceLayer, Output = InterfaceLayer>
+        + Execute<EnsureVlan, Output = Change>
+        + Execute<RemoveVlan, Output = Change>
+        + Execute<GetVlan, Output = Option<Vlan>>
+        + Execute<SetSwitchPort, Output = Change>
+        + Execute<GetSwitchPort, Output = SwitchPortMode>
 {
 }
 
@@ -386,6 +418,34 @@ impl<T: NeutralDriver> DynDriver for T {
                     Execute::<GetInterfaceLayer>::execute(self, operation)
                         .await
                         .map(DeviceOutput::InterfaceLayer)
+                        .map_err(boxed)
+                }
+                DeviceOperation::EnsureVlan(operation) => {
+                    Execute::<EnsureVlan>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::RemoveVlan(operation) => {
+                    Execute::<RemoveVlan>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::GetVlan(operation) => Execute::<GetVlan>::execute(self, operation)
+                    .await
+                    .map(DeviceOutput::Vlan)
+                    .map_err(boxed),
+                DeviceOperation::SetSwitchPort(operation) => {
+                    Execute::<SetSwitchPort>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::GetSwitchPort(operation) => {
+                    Execute::<GetSwitchPort>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::SwitchPort)
                         .map_err(boxed)
                 }
             }

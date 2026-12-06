@@ -156,6 +156,7 @@ mod interface;
 mod operation;
 mod qos;
 mod routing;
+mod switching;
 
 pub use acl::{
     AccessEntry, AccessEntryError, AccessList, AccessListError, AccessListName,
@@ -177,12 +178,13 @@ pub use interface::{
 };
 pub use operation::{
     AdministrativeState, AttachBandwidthPolicy, DetachBandwidthPolicy, Driver, EnsureAccessList,
-    EnsureBandwidthPolicy, EnsureInterfaceAddress, EnsureStaticRoute, EnsureVrf, Execute,
-    GetAccessList, GetBandwidthPolicy, GetInterfaceAddresses, GetInterfaceLayer,
-    GetInterfacePolicies, GetInterfaceState, GetVrf, InterfaceLayer, OperationStep,
-    RemoveAccessList, RemoveBandwidthPolicy, RemoveInterfaceAddress, RemoveInterfaceBandwidthLimit,
-    RemoveStaticRoute, RemoveVrf, Run, Sequence, SetInterfaceBandwidthLimit,
-    SetInterfaceDescription, SetInterfaceLayer, SetInterfaceState, SetInterfaceVrf, operation,
+    EnsureBandwidthPolicy, EnsureInterfaceAddress, EnsureStaticRoute, EnsureVlan, EnsureVrf,
+    Execute, GetAccessList, GetBandwidthPolicy, GetInterfaceAddresses, GetInterfaceLayer,
+    GetInterfacePolicies, GetInterfaceState, GetSwitchPort, GetVlan, GetVrf, InterfaceLayer,
+    OperationStep, RemoveAccessList, RemoveBandwidthPolicy, RemoveInterfaceAddress,
+    RemoveInterfaceBandwidthLimit, RemoveStaticRoute, RemoveVlan, RemoveVrf, Run, Sequence,
+    SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceLayer, SetInterfaceState,
+    SetInterfaceVrf, SetSwitchPort, operation,
 };
 pub use qos::{
     BandwidthLimit, BandwidthLimits, BandwidthLimitsError, BandwidthPolicy, BitsPerSecond,
@@ -193,6 +195,10 @@ pub use routing::{
     AddressFamily, DEFAULT_STATIC_DISTANCE, ExtendedCommunity, ExtendedCommunityError,
     MAX_VRF_NAME_LENGTH, NextHop, StaticRoute, StaticRouteError, StaticRouteKey, Vrf, VrfError,
     VrfMembership, VrfName, VrfNameError,
+};
+pub use switching::{
+    MAX_VLAN_ID, MAX_VLAN_NAME_LENGTH, MIN_VLAN_ID, SwitchPortMode, Vlan, VlanId, VlanIdError,
+    VlanName, VlanNameError, VlanSet, VlanSetError,
 };
 
 #[cfg(test)]
@@ -418,6 +424,38 @@ mod tests {
     neutral_write!(EnsureInterfaceAddress, "ensure_interface_address");
     neutral_write!(RemoveInterfaceAddress, "remove_interface_address");
     neutral_write!(SetInterfaceLayer, "set_interface_layer");
+    neutral_write!(EnsureVlan, "ensure_vlan");
+    neutral_write!(RemoveVlan, "remove_vlan");
+    neutral_write!(SetSwitchPort, "set_switch_port");
+
+    impl Execute<GetVlan> for NeutralTestDriver {
+        type Output = Option<Vlan>;
+
+        #[allow(clippy::manual_async_fn)]
+        fn execute<'a>(
+            &'a self,
+            _operation: GetVlan,
+        ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+            async move { self.record("get_vlan").map(|()| None) }
+        }
+    }
+
+    impl Execute<GetSwitchPort> for NeutralTestDriver {
+        type Output = SwitchPortMode;
+
+        #[allow(clippy::manual_async_fn)]
+        fn execute<'a>(
+            &'a self,
+            _operation: GetSwitchPort,
+        ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+            async move {
+                self.record("get_switch_port")
+                    .map(|()| SwitchPortMode::Access {
+                        vlan: VlanId::DEFAULT,
+                    })
+            }
+        }
+    }
 
     impl Execute<GetInterfaceLayer> for NeutralTestDriver {
         type Output = InterfaceLayer;

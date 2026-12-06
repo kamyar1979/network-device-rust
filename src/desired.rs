@@ -22,6 +22,9 @@ use crate::{
     InterfaceAddress, InterfaceLayer, RemoveInterfaceAddress, RemoveVrf, SetInterfaceLayer,
     SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership, VrfName,
 };
+use crate::{
+    EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetSwitchPort, SwitchPortMode, Vlan, VlanId,
+};
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
 use std::future::Future;
@@ -29,7 +32,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Schema identifier written into every rendered document.
-pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/4";
+pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/5";
 
 /// Whether an entry must exist or must be absent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -76,6 +79,15 @@ pub enum StaticRouteState {
     Absent,
 }
 
+/// A VLAN that must exist exactly like this, or must be absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VlanState {
+    /// The VLAN must exist exactly like this.
+    Present(Vlan),
+    /// The VLAN must be absent.
+    Absent,
+}
+
 /// An interface address that must be configured with this prefix length and
 /// role, or must be absent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,6 +116,8 @@ pub struct InterfaceState {
     pub description: Option<String>,
     /// Layer the interface forwards at, when the program sets one.
     pub layer: Option<InterfaceLayer>,
+    /// How the switch port carries VLANs, when the program sets it.
+    pub switch_port: Option<SwitchPortMode>,
     /// Predefined policies attached (or detached) per scope.
     pub attachments: BTreeMap<(PolicyName, PolicyScope), Presence>,
     /// Direct rate limit, for devices enforcing without policies.
@@ -127,6 +141,8 @@ pub struct DesiredState {
     pub interfaces: BTreeMap<InterfaceName, InterfaceState>,
     /// VRFs defined on (or removed from) the device.
     pub vrfs: BTreeMap<VrfName, VrfState>,
+    /// VLANs defined on (or removed from) the device.
+    pub vlans: BTreeMap<VlanId, VlanState>,
     /// Static routes that must exist or be absent, by identity.
     pub static_routes: BTreeMap<StaticRouteKey, StaticRouteState>,
 }
@@ -233,6 +249,29 @@ impl DesiredState {
                             ]),
                             VrfState::Absent => Json::Object(vec![
                                 ("name", Json::from(name.as_str())),
+                                ("ensure", Json::from("absent")),
+                            ]),
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "vlans",
+                Json::Array(
+                    self.vlans
+                        .iter()
+                        .map(|(id, state)| match state {
+                            VlanState::Present(vlan) => Json::Object(vec![
+                                ("id", Json::Number(u64::from(id.get()))),
+                                ("ensure", Json::from("present")),
+                                (
+                                    "name",
+                                    vlan.name()
+                                        .map_or(Json::Null, |name| Json::from(name.as_str())),
+                                ),
+                            ]),
+                            VlanState::Absent => Json::Object(vec![
+                                ("id", Json::Number(u64::from(id.get()))),
                                 ("ensure", Json::from("absent")),
                             ]),
                         })
@@ -355,6 +394,21 @@ fn interface_json(name: &InterfaceName, interface: &InterfaceState) -> Json {
             interface
                 .layer
                 .map_or(Json::Null, |layer| Json::from(layer.as_str())),
+        ),
+        (
+            "switch_port",
+            match &interface.switch_port {
+                None => Json::Null,
+                Some(SwitchPortMode::Access { vlan }) => Json::Object(vec![
+                    ("mode", Json::from("access")),
+                    ("vlan", Json::Number(u64::from(vlan.get()))),
+                ]),
+                Some(SwitchPortMode::Trunk { native, allowed }) => Json::Object(vec![
+                    ("mode", Json::from("trunk")),
+                    ("native_vlan", Json::Number(u64::from(native.get()))),
+                    ("allowed_vlans", Json::String(allowed.to_string())),
+                ]),
+            },
         ),
         (
             "attachments",
@@ -572,6 +626,20 @@ recorded!(RemoveVrf, |state, op| put(
     op.name,
     VrfState::Absent
 ));
+recorded!(EnsureVlan, |state, op| put(
+    &mut state.vlans,
+    op.vlan.id(),
+    VlanState::Present(op.vlan)
+));
+recorded!(RemoveVlan, |state, op| put(
+    &mut state.vlans,
+    op.id,
+    VlanState::Absent
+));
+recorded!(SetSwitchPort, |state, op| set(
+    &mut state.interface(&op.interface).switch_port,
+    Some(op.mode)
+));
 recorded!(SetInterfaceLayer, |state, op| set(
     &mut state.interface(&op.interface).layer,
     Some(op.layer)
@@ -651,6 +719,43 @@ impl Execute<GetInterfaceLayer> for DesiredStateRecorder {
                 .and_then(|interface| interface.layer)
                 .ok_or_else(|| NotDescribed {
                     what: format!("the layer of {}", operation.interface),
+                })
+        }
+    }
+}
+
+impl Execute<GetVlan> for DesiredStateRecorder {
+    type Output = Option<Vlan>;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetVlan,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            Ok(match self.lock().vlans.get(&operation.id) {
+                Some(VlanState::Present(vlan)) => Some(vlan.clone()),
+                _ => None,
+            })
+        }
+    }
+}
+
+impl Execute<GetSwitchPort> for DesiredStateRecorder {
+    type Output = SwitchPortMode;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetSwitchPort,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            self.lock()
+                .interfaces
+                .get(&operation.interface)
+                .and_then(|interface| interface.switch_port.clone())
+                .ok_or_else(|| NotDescribed {
+                    what: format!("the switch port settings of {}", operation.interface),
                 })
         }
     }
@@ -1120,6 +1225,39 @@ mod tests {
     }
 
     #[test]
+    fn vlans_and_switch_ports_are_recorded_and_read_back() {
+        let recorder = DesiredStateRecorder::new("leaf-1");
+        let id = VlanId::new(10).unwrap();
+        let vlan = Vlan::new(id).named(crate::VlanName::new("customer-a").unwrap());
+        block_on(recorder.execute(EnsureVlan::new(vlan.clone()))).unwrap();
+        block_on(recorder.execute(RemoveVlan::new(VlanId::new(20).unwrap()))).unwrap();
+        let trunk = SwitchPortMode::Trunk {
+            native: VlanId::DEFAULT,
+            allowed: "10-12,30".parse().unwrap(),
+        };
+        block_on(recorder.execute(SetSwitchPort::new(port(), trunk.clone()))).unwrap();
+        assert_eq!(
+            block_on(recorder.execute(GetVlan::new(id))).unwrap(),
+            Some(vlan)
+        );
+        assert_eq!(
+            block_on(recorder.execute(GetSwitchPort::new(port()))).unwrap(),
+            trunk
+        );
+        let json: String = recorder
+            .state()
+            .to_json()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        assert!(json.contains(r#"{"id":10,"ensure":"present","name":"customer-a"}"#));
+        assert!(json.contains(r#"{"id":20,"ensure":"absent"}"#));
+        assert!(json.contains(
+            r#""switch_port":{"mode":"trunk","native_vlan":1,"allowed_vlans":"10-12,30"}"#
+        ));
+    }
+
+    #[test]
     fn recording_converges_and_later_operations_win() {
         let recorder = DesiredStateRecorder::new("leaf-1");
         block_on(run(&recorder, program())).unwrap();
@@ -1202,7 +1340,7 @@ mod tests {
         ))
         .unwrap();
         let expected = r#"{
-  "schema": "network-device.desired-state/4",
+  "schema": "network-device.desired-state/5",
   "device": "leaf-1",
   "policies": [
     {
@@ -1239,12 +1377,14 @@ mod tests {
     }
   ],
   "vrfs": [],
+  "vlans": [],
   "interfaces": [
     {
       "name": "Ethernet1/1",
       "administrative_state": null,
       "description": "uplink \"A\"\tport",
       "layer": null,
+      "switch_port": null,
       "attachments": [
         {
           "policy": "throttle",
@@ -1266,6 +1406,7 @@ mod tests {
       "administrative_state": null,
       "description": null,
       "layer": null,
+      "switch_port": null,
       "attachments": [],
       "bandwidth_limit": {
         "ensure": "present",
