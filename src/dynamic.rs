@@ -19,7 +19,10 @@ use crate::{
     InterfaceAddress, InterfaceLayer, RemoveInterfaceAddress, RemoveVrf, SetInterfaceLayer,
     SetInterfaceVrf, Vrf,
 };
-use crate::{EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetSwitchPort, SwitchPortMode, Vlan};
+use crate::{
+    EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetInterfaceAddresses, SetSwitchPort,
+    SwitchPortMode, Vlan,
+};
 use std::error::Error;
 use std::fmt;
 use std::future::Future;
@@ -88,6 +91,8 @@ pub enum DeviceOperation {
     SetSwitchPort(SetSwitchPort),
     /// See [`GetSwitchPort`].
     GetSwitchPort(GetSwitchPort),
+    /// See [`SetInterfaceAddresses`].
+    SetInterfaceAddresses(SetInterfaceAddresses),
 }
 
 impl DeviceOperation {
@@ -124,6 +129,7 @@ impl DeviceOperation {
             Self::GetVlan(_) => "get_vlan",
             Self::SetSwitchPort(_) => "set_switch_port",
             Self::GetSwitchPort(_) => "get_switch_port",
+            Self::SetInterfaceAddresses(_) => "set_interface_addresses",
         }
     }
 
@@ -226,6 +232,7 @@ pub trait NeutralDriver:
     + Execute<GetVlan, Output = Option<Vlan>>
     + Execute<SetSwitchPort, Output = Change>
     + Execute<GetSwitchPort, Output = SwitchPortMode>
+    + Execute<SetInterfaceAddresses, Output = Change>
 {
 }
 
@@ -261,6 +268,7 @@ impl<T> NeutralDriver for T where
         + Execute<GetVlan, Output = Option<Vlan>>
         + Execute<SetSwitchPort, Output = Change>
         + Execute<GetSwitchPort, Output = SwitchPortMode>
+        + Execute<SetInterfaceAddresses, Output = Change>
 {
 }
 
@@ -446,6 +454,12 @@ impl<T: NeutralDriver> DynDriver for T {
                     Execute::<GetSwitchPort>::execute(self, operation)
                         .await
                         .map(DeviceOutput::SwitchPort)
+                        .map_err(boxed)
+                }
+                DeviceOperation::SetInterfaceAddresses(operation) => {
+                    Execute::<SetInterfaceAddresses>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
                         .map_err(boxed)
                 }
             }

@@ -2,8 +2,8 @@
 
 use crate::{
     AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, DeviceError, InterfaceAddress,
-    InterfaceName, PolicyName, PolicyScope, StaticRoute, StaticRouteKey, SwitchPortMode, Vlan,
-    VlanId, Vrf, VrfMembership, VrfName,
+    InterfaceAddressSet, InterfaceName, PolicyName, PolicyScope, StaticRoute, StaticRouteKey,
+    SwitchPortMode, Vlan, VlanId, Vrf, VrfMembership, VrfName,
 };
 use std::future::Future;
 use std::net::IpAddr;
@@ -418,6 +418,28 @@ impl RemoveInterfaceAddress {
     /// Creates the operation for one interface address.
     pub const fn new(interface: InterfaceName, address: IpAddr) -> Self {
         Self { interface, address }
+    }
+}
+
+/// Converging operation: the interface holds exactly these addresses in its
+/// current routing table, in every address family; addresses it holds beyond
+/// them are removed. An empty set removes every address. A non-empty set
+/// needs a routed interface; a driver refuses a switch port.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetInterfaceAddresses {
+    /// Interface to address.
+    pub interface: InterfaceName,
+    /// Its complete set of addresses.
+    pub addresses: InterfaceAddressSet,
+}
+
+impl SetInterfaceAddresses {
+    /// Creates the operation for one interface.
+    pub const fn new(interface: InterfaceName, addresses: InterfaceAddressSet) -> Self {
+        Self {
+            interface,
+            addresses,
+        }
     }
 }
 

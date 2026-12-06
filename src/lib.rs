@@ -173,8 +173,8 @@ pub use dynamic::{
 pub use error::{DeviceError, ErrorKind, Unsupported};
 pub use iac::{IacBackend, InterfaceConfiguration, StaticRouteConfiguration};
 pub use interface::{
-    InterfaceAddress, InterfaceAddressError, InterfaceName, InterfaceNameError, IpPrefix,
-    IpPrefixError, IpPrefixParseError,
+    InterfaceAddress, InterfaceAddressError, InterfaceAddressSet, InterfaceAddressSetError,
+    InterfaceName, InterfaceNameError, IpPrefix, IpPrefixError, IpPrefixParseError,
 };
 pub use operation::{
     AdministrativeState, AttachBandwidthPolicy, DetachBandwidthPolicy, Driver, EnsureAccessList,
@@ -183,8 +183,8 @@ pub use operation::{
     GetInterfacePolicies, GetInterfaceState, GetSwitchPort, GetVlan, GetVrf, InterfaceLayer,
     OperationStep, RemoveAccessList, RemoveBandwidthPolicy, RemoveInterfaceAddress,
     RemoveInterfaceBandwidthLimit, RemoveStaticRoute, RemoveVlan, RemoveVrf, Run, Sequence,
-    SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceLayer, SetInterfaceState,
-    SetInterfaceVrf, SetSwitchPort, operation,
+    SetInterfaceAddresses, SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceLayer,
+    SetInterfaceState, SetInterfaceVrf, SetSwitchPort, operation,
 };
 pub use qos::{
     BandwidthLimit, BandwidthLimits, BandwidthLimitsError, BandwidthPolicy, BitsPerSecond,
@@ -427,6 +427,7 @@ mod tests {
     neutral_write!(EnsureVlan, "ensure_vlan");
     neutral_write!(RemoveVlan, "remove_vlan");
     neutral_write!(SetSwitchPort, "set_switch_port");
+    neutral_write!(SetInterfaceAddresses, "set_interface_addresses");
 
     impl Execute<GetVlan> for NeutralTestDriver {
         type Output = Option<Vlan>;

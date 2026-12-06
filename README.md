@@ -25,6 +25,7 @@ persistence, IaC tool dependencies, or async runtime.
 | --- | --- | --- |
 | `SetInterfaceState`, `SetInterfaceDescription` | Interface administrative state, description | `Change` |
 | `EnsureVrf`, `RemoveVrf` | The VRF exists with exactly this route distinguisher, route targets and address families / is absent (refused while an interface is a member) | `Change` |
+| `SetInterfaceAddresses` | The interface holds exactly this `InterfaceAddressSet` in its current routing table; other addresses are removed, an empty set removes all | `Change` |
 | `SetInterfaceLayer` | The interface is a routed (layer-3) port or a switch (layer-2) port; making it switched is refused while it holds addresses or belongs to a VRF | `Change` |
 | `EnsureVlan`, `RemoveVlan` | The VLAN exists with exactly this name / is absent (refused for the default VLAN) | `Change` |
 | `SetSwitchPort` | The switch port is an access port in one VLAN, or a trunk with a native VLAN and an allowed set (refused on a routed port) | `Change` |
@@ -108,7 +109,7 @@ std::fs::write("leaf-1.json", recorder.into_state().to_json())?;
 ```
 
 `DesiredState::to_json` renders a neutral document with the schema
-`network-device.desired-state/5`: pretty-printed JSON with fixed key order
+`network-device.desired-state/6`: pretty-printed JSON with fixed key order
 and sorted entries, so the same state always renders the same bytes and
 changes diff cleanly. Tool-specific IaC (Terraform, Ansible, vendor
 templates) is generated from this document or from `DesiredState` by an

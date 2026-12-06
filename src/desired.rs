@@ -23,7 +23,8 @@ use crate::{
     SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership, VrfName,
 };
 use crate::{
-    EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetSwitchPort, SwitchPortMode, Vlan, VlanId,
+    EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetInterfaceAddresses, SetSwitchPort,
+    SwitchPortMode, Vlan, VlanId,
 };
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -32,7 +33,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Schema identifier written into every rendered document.
-pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/5";
+pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/6";
 
 /// Whether an entry must exist or must be absent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -126,6 +127,9 @@ pub struct InterfaceState {
     pub vrf: Option<VrfMembership>,
     /// Layer-3 addresses that must be configured or absent, by IP address.
     pub addresses: BTreeMap<IpAddr, AddressState>,
+    /// Whether the present addresses are the interface's complete set, so any
+    /// other address must be removed.
+    pub addresses_exact: bool,
 }
 
 /// The desired state of one device.
@@ -485,6 +489,7 @@ fn interface_json(name: &InterfaceName, interface: &InterfaceState) -> Json {
                     .collect(),
             ),
         ),
+        ("addresses_exact", Json::Bool(interface.addresses_exact)),
     ])
 }
 
@@ -668,6 +673,24 @@ recorded!(EnsureInterfaceAddress, |state, op| {
         op.address.address(),
         AddressState::Present(op.address),
     ) || changed
+});
+recorded!(SetInterfaceAddresses, |state, op| {
+    let interface = state.interface(&op.interface);
+    let mut changed = set(&mut interface.addresses_exact, true);
+    for (address, entry) in interface.addresses.iter_mut() {
+        if !op.addresses.contains_ip(*address) && *entry != AddressState::Absent {
+            *entry = AddressState::Absent;
+            changed = true;
+        }
+    }
+    for address in op.addresses.iter() {
+        changed |= put(
+            &mut interface.addresses,
+            address.address(),
+            AddressState::Present(address),
+        );
+    }
+    changed
 });
 recorded!(RemoveInterfaceAddress, |state, op| put(
     &mut state.interface(&op.interface).addresses,
@@ -905,6 +928,7 @@ impl Execute<GetInterfacePolicies> for DesiredStateRecorder {
 /// Minimal JSON value with deterministic, pretty-printed output.
 enum Json {
     Null,
+    Bool(bool),
     Number(u64),
     String(String),
     Array(Vec<Json>),
@@ -921,6 +945,7 @@ impl Json {
     fn write(&self, output: &mut String, indent: usize) {
         match self {
             Self::Null => output.push_str("null"),
+            Self::Bool(value) => output.push_str(if *value { "true" } else { "false" }),
             Self::Number(value) => {
                 let _ = write!(output, "{value}");
             }
@@ -1258,6 +1283,34 @@ mod tests {
     }
 
     #[test]
+    fn an_exact_address_set_marks_every_other_address_absent() {
+        let recorder = DesiredStateRecorder::new("leaf-1");
+        let address = |text: &str| text.parse::<InterfaceAddress>().unwrap();
+        block_on(recorder.execute(EnsureInterfaceAddress::new(port(), address("192.0.2.1/24"))))
+            .unwrap();
+        let exact = crate::InterfaceAddressSet::new([address("203.0.113.1/24")]).unwrap();
+        let change =
+            block_on(recorder.execute(SetInterfaceAddresses::new(port(), exact.clone()))).unwrap();
+        assert_eq!(change, Change::Changed { writes: 1 });
+        assert_eq!(
+            block_on(recorder.execute(SetInterfaceAddresses::new(port(), exact))).unwrap(),
+            Change::Unchanged
+        );
+        let state = recorder.state();
+        let interface = &state.interfaces[&port()];
+        assert!(interface.addresses_exact);
+        assert_eq!(
+            interface.addresses[&"192.0.2.1".parse::<IpAddr>().unwrap()],
+            AddressState::Absent
+        );
+        assert_eq!(
+            block_on(recorder.execute(GetInterfaceAddresses::new(port()))).unwrap(),
+            vec![address("203.0.113.1/24")]
+        );
+        assert!(state.to_json().contains(r#""addresses_exact": true"#));
+    }
+
+    #[test]
     fn recording_converges_and_later_operations_win() {
         let recorder = DesiredStateRecorder::new("leaf-1");
         block_on(run(&recorder, program())).unwrap();
@@ -1340,7 +1393,7 @@ mod tests {
         ))
         .unwrap();
         let expected = r#"{
-  "schema": "network-device.desired-state/5",
+  "schema": "network-device.desired-state/6",
   "device": "leaf-1",
   "policies": [
     {
@@ -1399,7 +1452,8 @@ mod tests {
       ],
       "bandwidth_limit": null,
       "routing_table": null,
-      "addresses": []
+      "addresses": [],
+      "addresses_exact": false
     },
     {
       "name": "Ethernet1/2",
@@ -1420,7 +1474,8 @@ mod tests {
         }
       },
       "routing_table": null,
-      "addresses": []
+      "addresses": [],
+      "addresses_exact": false
     }
   ],
   "static_routes": [
