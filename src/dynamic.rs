@@ -15,8 +15,9 @@ use crate::{
     SetInterfaceDescription, SetInterfaceState,
 };
 use crate::{
-    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetVrf, InterfaceAddress,
-    RemoveInterfaceAddress, RemoveVrf, SetInterfaceVrf, Vrf,
+    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetInterfaceLayer, GetVrf,
+    InterfaceAddress, InterfaceLayer, RemoveInterfaceAddress, RemoveVrf, SetInterfaceLayer,
+    SetInterfaceVrf, Vrf,
 };
 use std::error::Error;
 use std::fmt;
@@ -72,6 +73,10 @@ pub enum DeviceOperation {
     RemoveInterfaceAddress(RemoveInterfaceAddress),
     /// See [`GetInterfaceAddresses`].
     GetInterfaceAddresses(GetInterfaceAddresses),
+    /// See [`SetInterfaceLayer`].
+    SetInterfaceLayer(SetInterfaceLayer),
+    /// See [`GetInterfaceLayer`].
+    GetInterfaceLayer(GetInterfaceLayer),
 }
 
 impl DeviceOperation {
@@ -101,6 +106,8 @@ impl DeviceOperation {
             Self::EnsureInterfaceAddress(_) => "ensure_interface_address",
             Self::RemoveInterfaceAddress(_) => "remove_interface_address",
             Self::GetInterfaceAddresses(_) => "get_interface_addresses",
+            Self::SetInterfaceLayer(_) => "set_interface_layer",
+            Self::GetInterfaceLayer(_) => "get_interface_layer",
         }
     }
 
@@ -114,6 +121,7 @@ impl DeviceOperation {
                 | Self::GetAccessList(_)
                 | Self::GetVrf(_)
                 | Self::GetInterfaceAddresses(_)
+                | Self::GetInterfaceLayer(_)
         )
     }
 }
@@ -135,6 +143,8 @@ pub enum DeviceOutput {
     Vrf(Option<Vrf>),
     /// Result of [`GetInterfaceAddresses`].
     InterfaceAddresses(Vec<InterfaceAddress>),
+    /// Result of [`GetInterfaceLayer`].
+    InterfaceLayer(InterfaceLayer),
 }
 
 impl DeviceOutput {
@@ -187,6 +197,8 @@ pub trait NeutralDriver:
     + Execute<EnsureInterfaceAddress, Output = Change>
     + Execute<RemoveInterfaceAddress, Output = Change>
     + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
+    + Execute<SetInterfaceLayer, Output = Change>
+    + Execute<GetInterfaceLayer, Output = InterfaceLayer>
 {
 }
 
@@ -215,6 +227,8 @@ impl<T> NeutralDriver for T where
         + Execute<EnsureInterfaceAddress, Output = Change>
         + Execute<RemoveInterfaceAddress, Output = Change>
         + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
+        + Execute<SetInterfaceLayer, Output = Change>
+        + Execute<GetInterfaceLayer, Output = InterfaceLayer>
 {
 }
 
@@ -360,6 +374,18 @@ impl<T: NeutralDriver> DynDriver for T {
                     Execute::<GetInterfaceAddresses>::execute(self, operation)
                         .await
                         .map(DeviceOutput::InterfaceAddresses)
+                        .map_err(boxed)
+                }
+                DeviceOperation::SetInterfaceLayer(operation) => {
+                    Execute::<SetInterfaceLayer>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::GetInterfaceLayer(operation) => {
+                    Execute::<GetInterfaceLayer>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::InterfaceLayer)
                         .map_err(boxed)
                 }
             }

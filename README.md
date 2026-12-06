@@ -25,6 +25,7 @@ persistence, IaC tool dependencies, or async runtime.
 | --- | --- | --- |
 | `SetInterfaceState`, `SetInterfaceDescription` | Interface administrative state, description | `Change` |
 | `EnsureVrf`, `RemoveVrf` | The VRF exists with exactly this route distinguisher, route targets and address families / is absent (refused while an interface is a member) | `Change` |
+| `SetInterfaceLayer` | The interface is a routed (layer-3) port or a switch (layer-2) port; making it switched is refused while it holds addresses or belongs to a VRF | `Change` |
 | `SetInterfaceVrf` | The interface forwards in the global table or a named VRF | `Change` |
 | `EnsureInterfaceAddress`, `RemoveInterfaceAddress` | The interface holds this address in its current routing table (a primary IPv4 address replaces the current primary) / no longer holds this IP address (refused for a primary while secondaries remain) | `Change` |
 | `EnsureStaticRoute`, `RemoveStaticRoute` | The route (global table or a VRF; address or discard next hop) exists with this distance and tag / no route with this identity remains | `Change` |
@@ -37,6 +38,7 @@ persistence, IaC tool dependencies, or async runtime.
 | `GetInterfacePolicies` | Read: attached policies with their scopes, and the direct rate limit | `InterfacePolicies` |
 | `GetAccessList` | Read | `Option<AccessList>` |
 | `GetVrf` | Read | `Option<Vrf>` |
+| `GetInterfaceLayer` | Read: routed or switched | `InterfaceLayer` |
 | `GetInterfaceAddresses` | Read: the interface's addresses in its current routing table | `Vec<InterfaceAddress>` |
 
 A `BandwidthPolicy` is a validated `PolicyName` with `BandwidthLimits`: an
@@ -102,7 +104,7 @@ std::fs::write("leaf-1.json", recorder.into_state().to_json())?;
 ```
 
 `DesiredState::to_json` renders a neutral document with the schema
-`network-device.desired-state/3`: pretty-printed JSON with fixed key order
+`network-device.desired-state/4`: pretty-printed JSON with fixed key order
 and sorted entries, so the same state always renders the same bytes and
 changes diff cleanly. Tool-specific IaC (Terraform, Ansible, vendor
 templates) is generated from this document or from `DesiredState` by an

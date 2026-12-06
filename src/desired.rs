@@ -18,9 +18,9 @@ use crate::{
     SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState, StaticRoute,
 };
 use crate::{
-    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetVrf, InterfaceAddress,
-    RemoveInterfaceAddress, RemoveVrf, SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership,
-    VrfName,
+    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetInterfaceLayer, GetVrf,
+    InterfaceAddress, InterfaceLayer, RemoveInterfaceAddress, RemoveVrf, SetInterfaceLayer,
+    SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership, VrfName,
 };
 use std::collections::BTreeMap;
 use std::fmt::{self, Write as _};
@@ -29,7 +29,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Schema identifier written into every rendered document.
-pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/3";
+pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/4";
 
 /// Whether an entry must exist or must be absent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -102,6 +102,8 @@ pub struct InterfaceState {
     pub administrative_state: Option<AdministrativeState>,
     /// Description, when the program sets one.
     pub description: Option<String>,
+    /// Layer the interface forwards at, when the program sets one.
+    pub layer: Option<InterfaceLayer>,
     /// Predefined policies attached (or detached) per scope.
     pub attachments: BTreeMap<(PolicyName, PolicyScope), Presence>,
     /// Direct rate limit, for devices enforcing without policies.
@@ -349,6 +351,12 @@ fn interface_json(name: &InterfaceName, interface: &InterfaceState) -> Json {
                 .map_or(Json::Null, Json::from),
         ),
         (
+            "layer",
+            interface
+                .layer
+                .map_or(Json::Null, |layer| Json::from(layer.as_str())),
+        ),
+        (
             "attachments",
             Json::Array(
                 interface
@@ -564,6 +572,10 @@ recorded!(RemoveVrf, |state, op| put(
     op.name,
     VrfState::Absent
 ));
+recorded!(SetInterfaceLayer, |state, op| set(
+    &mut state.interface(&op.interface).layer,
+    Some(op.layer)
+));
 recorded!(SetInterfaceVrf, |state, op| set(
     &mut state.interface(&op.interface).vrf,
     Some(op.membership)
@@ -620,6 +632,26 @@ impl Execute<GetInterfaceAddresses> for DesiredStateRecorder {
                     AddressState::Absent => None,
                 })
                 .collect())
+        }
+    }
+}
+
+impl Execute<GetInterfaceLayer> for DesiredStateRecorder {
+    type Output = InterfaceLayer;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetInterfaceLayer,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            self.lock()
+                .interfaces
+                .get(&operation.interface)
+                .and_then(|interface| interface.layer)
+                .ok_or_else(|| NotDescribed {
+                    what: format!("the layer of {}", operation.interface),
+                })
         }
     }
 }
@@ -1068,6 +1100,26 @@ mod tests {
     }
 
     #[test]
+    fn the_interface_layer_is_recorded_and_read_back() {
+        let recorder = DesiredStateRecorder::new("leaf-1");
+        assert!(block_on(recorder.execute(GetInterfaceLayer::new(port()))).is_err());
+        let routed = SetInterfaceLayer::new(port(), InterfaceLayer::Routed);
+        assert_eq!(
+            block_on(recorder.execute(routed.clone())).unwrap(),
+            Change::Changed { writes: 1 }
+        );
+        assert_eq!(
+            block_on(recorder.execute(routed)).unwrap(),
+            Change::Unchanged
+        );
+        assert_eq!(
+            block_on(recorder.execute(GetInterfaceLayer::new(port()))).unwrap(),
+            InterfaceLayer::Routed
+        );
+        assert!(recorder.state().to_json().contains(r#""layer": "routed""#));
+    }
+
+    #[test]
     fn recording_converges_and_later_operations_win() {
         let recorder = DesiredStateRecorder::new("leaf-1");
         block_on(run(&recorder, program())).unwrap();
@@ -1150,7 +1202,7 @@ mod tests {
         ))
         .unwrap();
         let expected = r#"{
-  "schema": "network-device.desired-state/3",
+  "schema": "network-device.desired-state/4",
   "device": "leaf-1",
   "policies": [
     {
@@ -1192,6 +1244,7 @@ mod tests {
       "name": "Ethernet1/1",
       "administrative_state": null,
       "description": "uplink \"A\"\tport",
+      "layer": null,
       "attachments": [
         {
           "policy": "throttle",
@@ -1212,6 +1265,7 @@ mod tests {
       "name": "Ethernet1/2",
       "administrative_state": null,
       "description": null,
+      "layer": null,
       "attachments": [],
       "bandwidth_limit": {
         "ensure": "present",

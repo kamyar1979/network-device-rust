@@ -137,6 +137,59 @@ pub enum AdministrativeState {
     Disabled,
 }
 
+/// How an interface forwards: as a routed (layer-3) port or as a switch
+/// (layer-2) port.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum InterfaceLayer {
+    /// The interface routes: it can hold addresses and join a VRF.
+    Routed,
+    /// The interface switches frames in VLANs.
+    Switched,
+}
+
+impl InterfaceLayer {
+    /// Stable lower-case name: `routed` or `switched`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Routed => "routed",
+            Self::Switched => "switched",
+        }
+    }
+}
+
+/// Converging operation: the interface forwards at this layer. Making a port
+/// routed discards its switching settings. A driver refuses to make a port
+/// switched while it holds addresses or belongs to a VRF, so no layer-3
+/// configuration is lost as a side effect; the caller removes it first.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SetInterfaceLayer {
+    /// Interface to change.
+    pub interface: InterfaceName,
+    /// Layer it must forward at.
+    pub layer: InterfaceLayer,
+}
+
+impl SetInterfaceLayer {
+    /// Creates the operation for one interface.
+    pub const fn new(interface: InterfaceName, layer: InterfaceLayer) -> Self {
+        Self { interface, layer }
+    }
+}
+
+/// Read: the layer an interface forwards at.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetInterfaceLayer {
+    /// Interface to read.
+    pub interface: InterfaceName,
+}
+
+impl GetInterfaceLayer {
+    /// Creates the read for one interface.
+    pub const fn new(interface: InterfaceName) -> Self {
+        Self { interface }
+    }
+}
+
 /// Imperative operation to set an interface's administrative state.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SetInterfaceState {
@@ -257,7 +310,8 @@ impl SetInterfaceVrf {
 /// Converging operation: the address is configured on the interface in its
 /// current routing table. An interface has one primary IPv4 address, so a
 /// primary replaces the current one; an address already present with another
-/// role takes the requested role. The interface must route (layer 3).
+/// role takes the requested role. The interface must route
+/// ([`InterfaceLayer::Routed`]); a driver refuses a switch port.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct EnsureInterfaceAddress {
     /// Interface to address.

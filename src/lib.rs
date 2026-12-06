@@ -178,11 +178,11 @@ pub use interface::{
 pub use operation::{
     AdministrativeState, AttachBandwidthPolicy, DetachBandwidthPolicy, Driver, EnsureAccessList,
     EnsureBandwidthPolicy, EnsureInterfaceAddress, EnsureStaticRoute, EnsureVrf, Execute,
-    GetAccessList, GetBandwidthPolicy, GetInterfaceAddresses, GetInterfacePolicies,
-    GetInterfaceState, GetVrf, OperationStep, RemoveAccessList, RemoveBandwidthPolicy,
-    RemoveInterfaceAddress, RemoveInterfaceBandwidthLimit, RemoveStaticRoute, RemoveVrf, Run,
-    Sequence, SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState,
-    SetInterfaceVrf, operation,
+    GetAccessList, GetBandwidthPolicy, GetInterfaceAddresses, GetInterfaceLayer,
+    GetInterfacePolicies, GetInterfaceState, GetVrf, InterfaceLayer, OperationStep,
+    RemoveAccessList, RemoveBandwidthPolicy, RemoveInterfaceAddress, RemoveInterfaceBandwidthLimit,
+    RemoveStaticRoute, RemoveVrf, Run, Sequence, SetInterfaceBandwidthLimit,
+    SetInterfaceDescription, SetInterfaceLayer, SetInterfaceState, SetInterfaceVrf, operation,
 };
 pub use qos::{
     BandwidthLimit, BandwidthLimits, BandwidthLimitsError, BandwidthPolicy, BitsPerSecond,
@@ -417,6 +417,22 @@ mod tests {
     neutral_write!(SetInterfaceVrf, "set_interface_vrf");
     neutral_write!(EnsureInterfaceAddress, "ensure_interface_address");
     neutral_write!(RemoveInterfaceAddress, "remove_interface_address");
+    neutral_write!(SetInterfaceLayer, "set_interface_layer");
+
+    impl Execute<GetInterfaceLayer> for NeutralTestDriver {
+        type Output = InterfaceLayer;
+
+        #[allow(clippy::manual_async_fn)]
+        fn execute<'a>(
+            &'a self,
+            _operation: GetInterfaceLayer,
+        ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+            async move {
+                self.record("get_interface_layer")
+                    .map(|()| InterfaceLayer::Routed)
+            }
+        }
+    }
 
     impl Execute<GetInterfaceAddresses> for NeutralTestDriver {
         type Output = Vec<InterfaceAddress>;
