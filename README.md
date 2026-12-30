@@ -25,6 +25,8 @@ persistence, IaC tool dependencies, or async runtime.
 | --- | --- | --- |
 | `SetInterfaceState`, `SetInterfaceDescription` | Interface administrative state, description | `Change` |
 | `EnsureVrf`, `RemoveVrf` | The VRF exists with exactly this route distinguisher, route targets and address families / is absent (refused while an interface is a member) | `Change` |
+| `EnsureVrfOverlay`, `RemoveVrfOverlay` | The VRF is carried between devices with exactly this VNI and these EVPN route targets (refused without a tunnel endpoint) / is local to the device | `Change` |
+| `EnsureBgpVrf`, `RemoveBgpVrf` | The VRF has a BGP instance announcing its connected and static routes, over its overlay too when asked (refused when the device runs no BGP, or another AS number) / has none (refused while it has neighbours) | `Change` |
 | `SetInterfaceAddresses` | The interface holds exactly this `InterfaceAddressSet` in its current routing table; other addresses are removed, an empty set removes all | `Change` |
 | `SetInterfaceLayer` | The interface is a routed (layer-3) port or a switch (layer-2) port; making it switched is refused while it holds addresses or belongs to a VRF | `Change` |
 | `EnsureVlan`, `RemoveVlan` | The VLAN exists with exactly this name / is absent (refused for the default VLAN) | `Change` |
@@ -41,6 +43,8 @@ persistence, IaC tool dependencies, or async runtime.
 | `GetInterfacePolicies` | Read: attached policies with their scopes, and the direct rate limit | `InterfacePolicies` |
 | `GetAccessList` | Read | `Option<AccessList>` |
 | `GetVrf` | Read | `Option<Vrf>` |
+| `GetVrfOverlay` | Read | `Option<VrfOverlay>` |
+| `GetBgpVrf` | Read | `Option<BgpVrf>` |
 | `GetInterfaceLayer` | Read: routed or switched | `InterfaceLayer` |
 | `GetVlan` | Read | `Option<Vlan>` |
 | `GetSwitchPort` | Read: access or trunk settings | `SwitchPortMode` |
@@ -55,6 +59,12 @@ length of its connected network (`192.0.2.1/24`); an IPv4 address is primary
 or secondary (`198.51.100.1/24 secondary`), an IPv6 address has no role. On
 most platforms moving an interface to another routing table removes its
 addresses, so a program sets the VRF first and the addresses after it.
+
+A `VrfOverlay` says that a VRF spans devices, not how a device builds that: a
+driver picks the method its device supports and manages any local number it
+uses up. The tunnel endpoint and the BGP process must already exist; no
+operation creates them. A program sets the VRF, then its overlay, then its BGP
+instance, and removes them in the reverse order.
 
 An `AccessList` is a caller-named list of permit entries, each matching IP
 traffic by source and/or destination prefix.
@@ -109,7 +119,7 @@ std::fs::write("leaf-1.json", recorder.into_state().to_json())?;
 ```
 
 `DesiredState::to_json` renders a neutral document with the schema
-`network-device.desired-state/6`: pretty-printed JSON with fixed key order
+`network-device.desired-state/7`: pretty-printed JSON with fixed key order
 and sorted entries, so the same state always renders the same bytes and
 changes diff cleanly. Tool-specific IaC (Terraform, Ansible, vendor
 templates) is generated from this document or from `DesiredState` by an
@@ -273,6 +283,8 @@ types.
   with a letter or digit; `Vrf` routes at least one `AddressFamily`, and its
   route distinguisher and route targets are RFC 4364 `ExtendedCommunity`
   values (`65000:100`, `192.0.2.1:7`, `4200000000:7`).
+- `Vni` is 1 to 16777215 and `Asn` 1 to 4294967295; `BgpVrf` carries at least
+  one address family.
 - `StaticRoute` is a `StaticRouteKey` (VRF or global table, destination, and
   an address or discard `NextHop` of the destination's family) with an
   administrative distance and an optional tag. `RemoveStaticRoute` takes the

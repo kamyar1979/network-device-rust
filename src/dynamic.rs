@@ -15,9 +15,10 @@ use crate::{
     SetInterfaceDescription, SetInterfaceState,
 };
 use crate::{
-    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetInterfaceLayer, GetVrf,
-    InterfaceAddress, InterfaceLayer, RemoveInterfaceAddress, RemoveVrf, SetInterfaceLayer,
-    SetInterfaceVrf, Vrf,
+    BgpVrf, EnsureBgpVrf, EnsureInterfaceAddress, EnsureVrf, EnsureVrfOverlay, GetBgpVrf,
+    GetInterfaceAddresses, GetInterfaceLayer, GetVrf, GetVrfOverlay, InterfaceAddress,
+    InterfaceLayer, RemoveBgpVrf, RemoveInterfaceAddress, RemoveVrf, RemoveVrfOverlay,
+    SetInterfaceLayer, SetInterfaceVrf, Vrf, VrfOverlay,
 };
 use crate::{
     EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetInterfaceAddresses, SetSwitchPort,
@@ -71,6 +72,18 @@ pub enum DeviceOperation {
     SetInterfaceVrf(SetInterfaceVrf),
     /// See [`GetVrf`].
     GetVrf(GetVrf),
+    /// See [`EnsureVrfOverlay`].
+    EnsureVrfOverlay(EnsureVrfOverlay),
+    /// See [`RemoveVrfOverlay`].
+    RemoveVrfOverlay(RemoveVrfOverlay),
+    /// See [`GetVrfOverlay`].
+    GetVrfOverlay(GetVrfOverlay),
+    /// See [`EnsureBgpVrf`].
+    EnsureBgpVrf(EnsureBgpVrf),
+    /// See [`RemoveBgpVrf`].
+    RemoveBgpVrf(RemoveBgpVrf),
+    /// See [`GetBgpVrf`].
+    GetBgpVrf(GetBgpVrf),
     /// See [`EnsureInterfaceAddress`].
     EnsureInterfaceAddress(EnsureInterfaceAddress),
     /// See [`RemoveInterfaceAddress`].
@@ -119,6 +132,12 @@ impl DeviceOperation {
             Self::RemoveVrf(_) => "remove_vrf",
             Self::SetInterfaceVrf(_) => "set_interface_vrf",
             Self::GetVrf(_) => "get_vrf",
+            Self::EnsureVrfOverlay(_) => "ensure_vrf_overlay",
+            Self::RemoveVrfOverlay(_) => "remove_vrf_overlay",
+            Self::GetVrfOverlay(_) => "get_vrf_overlay",
+            Self::EnsureBgpVrf(_) => "ensure_bgp_vrf",
+            Self::RemoveBgpVrf(_) => "remove_bgp_vrf",
+            Self::GetBgpVrf(_) => "get_bgp_vrf",
             Self::EnsureInterfaceAddress(_) => "ensure_interface_address",
             Self::RemoveInterfaceAddress(_) => "remove_interface_address",
             Self::GetInterfaceAddresses(_) => "get_interface_addresses",
@@ -142,6 +161,8 @@ impl DeviceOperation {
                 | Self::GetInterfacePolicies(_)
                 | Self::GetAccessList(_)
                 | Self::GetVrf(_)
+                | Self::GetVrfOverlay(_)
+                | Self::GetBgpVrf(_)
                 | Self::GetInterfaceAddresses(_)
                 | Self::GetInterfaceLayer(_)
                 | Self::GetVlan(_)
@@ -165,6 +186,10 @@ pub enum DeviceOutput {
     AccessList(Option<AccessList>),
     /// Result of [`GetVrf`]; `None` when the VRF is absent.
     Vrf(Option<Vrf>),
+    /// Result of [`GetVrfOverlay`]; `None` when the VRF is local.
+    VrfOverlay(Option<VrfOverlay>),
+    /// Result of [`GetBgpVrf`]; `None` when the VRF has no BGP instance.
+    BgpVrf(Option<BgpVrf>),
     /// Result of [`GetInterfaceAddresses`].
     InterfaceAddresses(Vec<InterfaceAddress>),
     /// Result of [`GetInterfaceLayer`].
@@ -222,6 +247,12 @@ pub trait NeutralDriver:
     + Execute<RemoveVrf, Output = Change>
     + Execute<SetInterfaceVrf, Output = Change>
     + Execute<GetVrf, Output = Option<Vrf>>
+    + Execute<EnsureVrfOverlay, Output = Change>
+    + Execute<RemoveVrfOverlay, Output = Change>
+    + Execute<GetVrfOverlay, Output = Option<VrfOverlay>>
+    + Execute<EnsureBgpVrf, Output = Change>
+    + Execute<RemoveBgpVrf, Output = Change>
+    + Execute<GetBgpVrf, Output = Option<BgpVrf>>
     + Execute<EnsureInterfaceAddress, Output = Change>
     + Execute<RemoveInterfaceAddress, Output = Change>
     + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
@@ -258,6 +289,12 @@ impl<T> NeutralDriver for T where
         + Execute<RemoveVrf, Output = Change>
         + Execute<SetInterfaceVrf, Output = Change>
         + Execute<GetVrf, Output = Option<Vrf>>
+        + Execute<EnsureVrfOverlay, Output = Change>
+        + Execute<RemoveVrfOverlay, Output = Change>
+        + Execute<GetVrfOverlay, Output = Option<VrfOverlay>>
+        + Execute<EnsureBgpVrf, Output = Change>
+        + Execute<RemoveBgpVrf, Output = Change>
+        + Execute<GetBgpVrf, Output = Option<BgpVrf>>
         + Execute<EnsureInterfaceAddress, Output = Change>
         + Execute<RemoveInterfaceAddress, Output = Change>
         + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
@@ -392,6 +429,42 @@ impl<T: NeutralDriver> DynDriver for T {
                     Execute::<SetInterfaceVrf>::execute(self, operation)
                         .await
                         .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::EnsureVrfOverlay(operation) => {
+                    Execute::<EnsureVrfOverlay>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::RemoveVrfOverlay(operation) => {
+                    Execute::<RemoveVrfOverlay>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::GetVrfOverlay(operation) => {
+                    Execute::<GetVrfOverlay>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::VrfOverlay)
+                        .map_err(boxed)
+                }
+                DeviceOperation::EnsureBgpVrf(operation) => {
+                    Execute::<EnsureBgpVrf>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::RemoveBgpVrf(operation) => {
+                    Execute::<RemoveBgpVrf>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::GetBgpVrf(operation) => {
+                    Execute::<GetBgpVrf>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::BgpVrf)
                         .map_err(boxed)
                 }
                 DeviceOperation::GetVrf(operation) => Execute::<GetVrf>::execute(self, operation)

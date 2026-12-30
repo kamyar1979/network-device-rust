@@ -360,6 +360,86 @@ impl fmt::Display for InterfaceAddressError {
 
 impl std::error::Error for InterfaceAddressError {}
 
+/// The complete set of layer-3 addresses an interface holds: at most one
+/// address per IP, at most one primary IPv4 address, and secondary IPv4
+/// addresses only beside a primary one.
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+pub struct InterfaceAddressSet(BTreeMap<IpAddr, InterfaceAddress>);
+
+impl InterfaceAddressSet {
+    /// No addresses.
+    pub const fn empty() -> Self {
+        Self(BTreeMap::new())
+    }
+
+    /// Validates `addresses` as one interface's complete set.
+    pub fn new(
+        addresses: impl IntoIterator<Item = InterfaceAddress>,
+    ) -> Result<Self, InterfaceAddressSetError> {
+        let mut set = BTreeMap::new();
+        for address in addresses {
+            if set.insert(address.address(), address).is_some() {
+                return Err(InterfaceAddressSetError::Duplicate(address.address()));
+            }
+        }
+        let primaries = set.values().filter(|a| a.is_primary_ipv4()).count();
+        if primaries > 1 {
+            return Err(InterfaceAddressSetError::SeveralPrimaries);
+        }
+        if primaries == 0 && set.values().any(|a| a.is_secondary()) {
+            return Err(InterfaceAddressSetError::SecondaryWithoutPrimary);
+        }
+        Ok(Self(set))
+    }
+
+    /// The addresses, sorted by IP.
+    pub fn iter(&self) -> impl Iterator<Item = InterfaceAddress> + '_ {
+        self.0.values().copied()
+    }
+
+    /// Whether the set holds an address with this IP.
+    pub fn contains_ip(&self, address: IpAddr) -> bool {
+        self.0.contains_key(&address)
+    }
+
+    /// Whether the set is empty.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Number of addresses.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+}
+
+/// Validation errors for [`InterfaceAddressSet`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InterfaceAddressSetError {
+    /// The IP appears more than once.
+    Duplicate(IpAddr),
+    /// More than one primary IPv4 address.
+    SeveralPrimaries,
+    /// A secondary IPv4 address without a primary one.
+    SecondaryWithoutPrimary,
+}
+
+impl fmt::Display for InterfaceAddressSetError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Duplicate(address) => write!(formatter, "address {address} is listed twice"),
+            Self::SeveralPrimaries => {
+                formatter.write_str("an interface has at most one primary IPv4 address")
+            }
+            Self::SecondaryWithoutPrimary => {
+                formatter.write_str("a secondary IPv4 address needs a primary address")
+            }
+        }
+    }
+}
+
+impl std::error::Error for InterfaceAddressSetError {}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -468,83 +548,3 @@ mod tests {
         );
     }
 }
-
-/// The complete set of layer-3 addresses an interface holds: at most one
-/// address per IP, at most one primary IPv4 address, and secondary IPv4
-/// addresses only beside a primary one.
-#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
-pub struct InterfaceAddressSet(BTreeMap<IpAddr, InterfaceAddress>);
-
-impl InterfaceAddressSet {
-    /// No addresses.
-    pub const fn empty() -> Self {
-        Self(BTreeMap::new())
-    }
-
-    /// Validates `addresses` as one interface's complete set.
-    pub fn new(
-        addresses: impl IntoIterator<Item = InterfaceAddress>,
-    ) -> Result<Self, InterfaceAddressSetError> {
-        let mut set = BTreeMap::new();
-        for address in addresses {
-            if set.insert(address.address(), address).is_some() {
-                return Err(InterfaceAddressSetError::Duplicate(address.address()));
-            }
-        }
-        let primaries = set.values().filter(|a| a.is_primary_ipv4()).count();
-        if primaries > 1 {
-            return Err(InterfaceAddressSetError::SeveralPrimaries);
-        }
-        if primaries == 0 && set.values().any(|a| a.is_secondary()) {
-            return Err(InterfaceAddressSetError::SecondaryWithoutPrimary);
-        }
-        Ok(Self(set))
-    }
-
-    /// The addresses, sorted by IP.
-    pub fn iter(&self) -> impl Iterator<Item = InterfaceAddress> + '_ {
-        self.0.values().copied()
-    }
-
-    /// Whether the set holds an address with this IP.
-    pub fn contains_ip(&self, address: IpAddr) -> bool {
-        self.0.contains_key(&address)
-    }
-
-    /// Whether the set is empty.
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Number of addresses.
-    pub fn len(&self) -> usize {
-        self.0.len()
-    }
-}
-
-/// Validation errors for [`InterfaceAddressSet`].
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InterfaceAddressSetError {
-    /// The IP appears more than once.
-    Duplicate(IpAddr),
-    /// More than one primary IPv4 address.
-    SeveralPrimaries,
-    /// A secondary IPv4 address without a primary one.
-    SecondaryWithoutPrimary,
-}
-
-impl fmt::Display for InterfaceAddressSetError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Duplicate(address) => write!(formatter, "address {address} is listed twice"),
-            Self::SeveralPrimaries => {
-                formatter.write_str("an interface has at most one primary IPv4 address")
-            }
-            Self::SecondaryWithoutPrimary => {
-                formatter.write_str("a secondary IPv4 address needs a primary address")
-            }
-        }
-    }
-}
-
-impl std::error::Error for InterfaceAddressSetError {}

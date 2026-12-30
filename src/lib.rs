@@ -154,6 +154,7 @@ mod error;
 mod iac;
 mod interface;
 mod operation;
+mod overlay;
 mod qos;
 mod routing;
 mod switching;
@@ -164,8 +165,9 @@ pub use acl::{
 };
 pub use connector::DriverConnector;
 pub use desired::{
-    AccessListState, AddressState, DESIRED_STATE_SCHEMA, DesiredState, DesiredStateRecorder,
-    InterfaceState, LimitState, NotDescribed, PolicyState, Presence, StaticRouteState, VrfState,
+    AccessListState, AddressState, BgpVrfState, DESIRED_STATE_SCHEMA, DesiredState,
+    DesiredStateRecorder, InterfaceState, LimitState, NotDescribed, PolicyState, Presence,
+    StaticRouteState, VrfOverlayState, VrfState,
 };
 pub use dynamic::{
     DeviceOperation, DeviceOutput, DynDriver, DynFuture, NeutralDriver, ProgramError, run,
@@ -178,14 +180,16 @@ pub use interface::{
 };
 pub use operation::{
     AdministrativeState, AttachBandwidthPolicy, DetachBandwidthPolicy, Driver, EnsureAccessList,
-    EnsureBandwidthPolicy, EnsureInterfaceAddress, EnsureStaticRoute, EnsureVlan, EnsureVrf,
-    Execute, GetAccessList, GetBandwidthPolicy, GetInterfaceAddresses, GetInterfaceLayer,
-    GetInterfacePolicies, GetInterfaceState, GetSwitchPort, GetVlan, GetVrf, InterfaceLayer,
-    OperationStep, RemoveAccessList, RemoveBandwidthPolicy, RemoveInterfaceAddress,
-    RemoveInterfaceBandwidthLimit, RemoveStaticRoute, RemoveVlan, RemoveVrf, Run, Sequence,
+    EnsureBandwidthPolicy, EnsureBgpVrf, EnsureInterfaceAddress, EnsureStaticRoute, EnsureVlan,
+    EnsureVrf, EnsureVrfOverlay, Execute, GetAccessList, GetBandwidthPolicy, GetBgpVrf,
+    GetInterfaceAddresses, GetInterfaceLayer, GetInterfacePolicies, GetInterfaceState,
+    GetSwitchPort, GetVlan, GetVrf, GetVrfOverlay, InterfaceLayer, OperationStep, RemoveAccessList,
+    RemoveBandwidthPolicy, RemoveBgpVrf, RemoveInterfaceAddress, RemoveInterfaceBandwidthLimit,
+    RemoveStaticRoute, RemoveVlan, RemoveVrf, RemoveVrfOverlay, Run, Sequence,
     SetInterfaceAddresses, SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceLayer,
     SetInterfaceState, SetInterfaceVrf, SetSwitchPort, operation,
 };
+pub use overlay::{Asn, BgpVrf, BgpVrfError, MAX_VNI, MIN_VNI, Vni, VniError, VrfOverlay};
 pub use qos::{
     BandwidthLimit, BandwidthLimits, BandwidthLimitsError, BandwidthPolicy, BitsPerSecond,
     BurstBytes, Change, InterfacePolicies, MAX_POLICY_NAME_LENGTH, PolicyAttachment, PolicyName,
@@ -421,6 +425,10 @@ mod tests {
     neutral_write!(EnsureVrf, "ensure_vrf");
     neutral_write!(RemoveVrf, "remove_vrf");
     neutral_write!(SetInterfaceVrf, "set_interface_vrf");
+    neutral_write!(EnsureVrfOverlay, "ensure_vrf_overlay");
+    neutral_write!(RemoveVrfOverlay, "remove_vrf_overlay");
+    neutral_write!(EnsureBgpVrf, "ensure_bgp_vrf");
+    neutral_write!(RemoveBgpVrf, "remove_bgp_vrf");
     neutral_write!(EnsureInterfaceAddress, "ensure_interface_address");
     neutral_write!(RemoveInterfaceAddress, "remove_interface_address");
     neutral_write!(SetInterfaceLayer, "set_interface_layer");
@@ -482,6 +490,30 @@ mod tests {
             _operation: GetInterfaceAddresses,
         ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
             async move { self.record("get_interface_addresses").map(|()| Vec::new()) }
+        }
+    }
+
+    impl Execute<GetVrfOverlay> for NeutralTestDriver {
+        type Output = Option<VrfOverlay>;
+
+        #[allow(clippy::manual_async_fn)]
+        fn execute<'a>(
+            &'a self,
+            _operation: GetVrfOverlay,
+        ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+            async move { self.record("get_vrf_overlay").map(|()| None) }
+        }
+    }
+
+    impl Execute<GetBgpVrf> for NeutralTestDriver {
+        type Output = Option<BgpVrf>;
+
+        #[allow(clippy::manual_async_fn)]
+        fn execute<'a>(
+            &'a self,
+            _operation: GetBgpVrf,
+        ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+            async move { self.record("get_bgp_vrf").map(|()| None) }
         }
     }
 

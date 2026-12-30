@@ -39,6 +39,14 @@ impl VrfName {
     }
 }
 
+impl FromStr for VrfName {
+    type Err = VrfNameError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 impl TryFrom<&str> for VrfName {
     type Error = VrfNameError;
 

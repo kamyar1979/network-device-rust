@@ -1,9 +1,9 @@
 //! Typed imperative operations and their embedded DSL composition.
 
 use crate::{
-    AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, DeviceError, InterfaceAddress,
-    InterfaceAddressSet, InterfaceName, PolicyName, PolicyScope, StaticRoute, StaticRouteKey,
-    SwitchPortMode, Vlan, VlanId, Vrf, VrfMembership, VrfName,
+    AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, BgpVrf, DeviceError,
+    InterfaceAddress, InterfaceAddressSet, InterfaceName, PolicyName, PolicyScope, StaticRoute,
+    StaticRouteKey, SwitchPortMode, Vlan, VlanId, Vrf, VrfMembership, VrfName, VrfOverlay,
 };
 use std::future::Future;
 use std::net::IpAddr;
@@ -359,6 +359,108 @@ impl RemoveVrf {
     /// Creates the operation for one VRF.
     pub const fn new(name: VrfName) -> Self {
         Self { name }
+    }
+}
+
+/// Converging operation: the VRF is carried between devices with exactly this
+/// VNI and these EVPN route targets, in every address family it routes. The
+/// VRF must exist; one without a route distinguisher gets one the device
+/// derives. How the device realizes the VNI is the driver's decision, local
+/// resources it uses up included.
+///
+/// A driver rejects the operation when the device has no tunnel endpoint or
+/// the VNI is in use elsewhere on it; it never creates the tunnel endpoint. A
+/// device that cannot carry VRFs answers
+/// [`ErrorKind::Unsupported`](crate::ErrorKind::Unsupported).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnsureVrfOverlay {
+    /// Desired overlay.
+    pub overlay: VrfOverlay,
+}
+
+impl EnsureVrfOverlay {
+    /// Creates the operation for one VRF.
+    pub const fn new(overlay: VrfOverlay) -> Self {
+        Self { overlay }
+    }
+}
+
+/// Converging operation: the VRF has no VNI and no EVPN route targets, and is
+/// local to the device. A VRF without an overlay, or a missing VRF, succeeds.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoveVrfOverlay {
+    /// VRF to make local.
+    pub vrf: VrfName,
+}
+
+impl RemoveVrfOverlay {
+    /// Creates the operation for one VRF.
+    pub const fn new(vrf: VrfName) -> Self {
+        Self { vrf }
+    }
+}
+
+/// Reads the overlay of a VRF, or `None` when it has none.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetVrfOverlay {
+    /// VRF to read.
+    pub vrf: VrfName,
+}
+
+impl GetVrfOverlay {
+    /// Creates the operation for one VRF.
+    pub const fn new(vrf: VrfName) -> Self {
+        Self { vrf }
+    }
+}
+
+/// Converging operation: the VRF has a BGP instance for exactly these address
+/// families, announcing its connected and static routes. Neighbours the
+/// instance has are left alone.
+///
+/// The VRF must exist, and so must its overlay when the instance uses it. A
+/// driver rejects the operation when the device runs no BGP process or runs it
+/// with another AS number; it never creates or renumbers the process.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnsureBgpVrf {
+    /// Desired BGP instance.
+    pub instance: BgpVrf,
+}
+
+impl EnsureBgpVrf {
+    /// Creates the operation for one VRF.
+    pub const fn new(instance: BgpVrf) -> Self {
+        Self { instance }
+    }
+}
+
+/// Converging operation: the VRF has no BGP instance; removing a missing one
+/// succeeds. A driver refuses while the instance has neighbours, so no session
+/// is lost as a side effect.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoveBgpVrf {
+    /// VRF whose instance to remove.
+    pub vrf: VrfName,
+}
+
+impl RemoveBgpVrf {
+    /// Creates the operation for one VRF.
+    pub const fn new(vrf: VrfName) -> Self {
+        Self { vrf }
+    }
+}
+
+/// Reads the BGP instance of a VRF, or `None` when it has none.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetBgpVrf {
+    /// VRF to read.
+    pub vrf: VrfName,
+}
+
+impl GetBgpVrf {
+    /// Creates the operation for one VRF.
+    pub const fn new(vrf: VrfName) -> Self {
+        Self { vrf }
     }
 }
 

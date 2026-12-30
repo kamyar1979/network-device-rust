@@ -18,9 +18,10 @@ use crate::{
     SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState, StaticRoute,
 };
 use crate::{
-    EnsureInterfaceAddress, EnsureVrf, GetInterfaceAddresses, GetInterfaceLayer, GetVrf,
-    InterfaceAddress, InterfaceLayer, RemoveInterfaceAddress, RemoveVrf, SetInterfaceLayer,
-    SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership, VrfName,
+    BgpVrf, EnsureBgpVrf, EnsureInterfaceAddress, EnsureVrf, EnsureVrfOverlay, GetBgpVrf,
+    GetInterfaceAddresses, GetInterfaceLayer, GetVrf, GetVrfOverlay, InterfaceAddress,
+    InterfaceLayer, RemoveBgpVrf, RemoveInterfaceAddress, RemoveVrf, RemoveVrfOverlay,
+    SetInterfaceLayer, SetInterfaceVrf, StaticRouteKey, Vrf, VrfMembership, VrfName, VrfOverlay,
 };
 use crate::{
     EnsureVlan, GetSwitchPort, GetVlan, RemoveVlan, SetInterfaceAddresses, SetSwitchPort,
@@ -33,7 +34,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Schema identifier written into every rendered document.
-pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/6";
+pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/7";
 
 /// Whether an entry must exist or must be absent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -68,6 +69,24 @@ pub enum VrfState {
     /// The VRF must exist exactly like this.
     Present(Vrf),
     /// The VRF must be absent.
+    Absent,
+}
+
+/// A VRF overlay that must exist exactly like this, or must be absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum VrfOverlayState {
+    /// The VRF must be carried exactly like this.
+    Present(VrfOverlay),
+    /// The VRF must be local to the device.
+    Absent,
+}
+
+/// A VRF's BGP instance that must exist exactly like this, or must be absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BgpVrfState {
+    /// The instance must exist exactly like this.
+    Present(BgpVrf),
+    /// The VRF must have no BGP instance.
     Absent,
 }
 
@@ -145,6 +164,10 @@ pub struct DesiredState {
     pub interfaces: BTreeMap<InterfaceName, InterfaceState>,
     /// VRFs defined on (or removed from) the device.
     pub vrfs: BTreeMap<VrfName, VrfState>,
+    /// Overlays carrying VRFs between devices, by VRF.
+    pub vrf_overlays: BTreeMap<VrfName, VrfOverlayState>,
+    /// BGP instances of VRFs, by VRF.
+    pub bgp_vrfs: BTreeMap<VrfName, BgpVrfState>,
     /// VLANs defined on (or removed from) the device.
     pub vlans: BTreeMap<VlanId, VlanState>,
     /// Static routes that must exist or be absent, by identity.
@@ -253,6 +276,78 @@ impl DesiredState {
                             ]),
                             VrfState::Absent => Json::Object(vec![
                                 ("name", Json::from(name.as_str())),
+                                ("ensure", Json::from("absent")),
+                            ]),
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "vrf_overlays",
+                Json::Array(
+                    self.vrf_overlays
+                        .iter()
+                        .map(|(name, state)| match state {
+                            VrfOverlayState::Present(overlay) => Json::Object(vec![
+                                ("vrf", Json::from(name.as_str())),
+                                ("ensure", Json::from("present")),
+                                ("vni", Json::Number(u64::from(overlay.vni().get()))),
+                                (
+                                    "import_targets",
+                                    Json::Array(
+                                        overlay
+                                            .imports()
+                                            .iter()
+                                            .map(|rt| Json::String(rt.to_string()))
+                                            .collect(),
+                                    ),
+                                ),
+                                (
+                                    "export_targets",
+                                    Json::Array(
+                                        overlay
+                                            .exports()
+                                            .iter()
+                                            .map(|rt| Json::String(rt.to_string()))
+                                            .collect(),
+                                    ),
+                                ),
+                            ]),
+                            VrfOverlayState::Absent => Json::Object(vec![
+                                ("vrf", Json::from(name.as_str())),
+                                ("ensure", Json::from("absent")),
+                            ]),
+                        })
+                        .collect(),
+                ),
+            ),
+            (
+                "bgp_vrfs",
+                Json::Array(
+                    self.bgp_vrfs
+                        .iter()
+                        .map(|(name, state)| match state {
+                            BgpVrfState::Present(instance) => Json::Object(vec![
+                                ("vrf", Json::from(name.as_str())),
+                                ("ensure", Json::from("present")),
+                                (
+                                    "local_asn",
+                                    Json::Number(u64::from(instance.local_asn().get())),
+                                ),
+                                (
+                                    "address_families",
+                                    Json::Array(
+                                        instance
+                                            .address_families()
+                                            .iter()
+                                            .map(|family| Json::from(family.as_str()))
+                                            .collect(),
+                                    ),
+                                ),
+                                ("overlay", Json::Bool(instance.uses_overlay())),
+                            ]),
+                            BgpVrfState::Absent => Json::Object(vec![
+                                ("vrf", Json::from(name.as_str())),
                                 ("ensure", Json::from("absent")),
                             ]),
                         })
@@ -631,6 +726,26 @@ recorded!(RemoveVrf, |state, op| put(
     op.name,
     VrfState::Absent
 ));
+recorded!(EnsureVrfOverlay, |state, op| put(
+    &mut state.vrf_overlays,
+    op.overlay.vrf().clone(),
+    VrfOverlayState::Present(op.overlay)
+));
+recorded!(RemoveVrfOverlay, |state, op| put(
+    &mut state.vrf_overlays,
+    op.vrf,
+    VrfOverlayState::Absent
+));
+recorded!(EnsureBgpVrf, |state, op| put(
+    &mut state.bgp_vrfs,
+    op.instance.vrf().clone(),
+    BgpVrfState::Present(op.instance)
+));
+recorded!(RemoveBgpVrf, |state, op| put(
+    &mut state.bgp_vrfs,
+    op.vrf,
+    BgpVrfState::Absent
+));
 recorded!(EnsureVlan, |state, op| put(
     &mut state.vlans,
     op.vlan.id(),
@@ -780,6 +895,40 @@ impl Execute<GetSwitchPort> for DesiredStateRecorder {
                 .ok_or_else(|| NotDescribed {
                     what: format!("the switch port settings of {}", operation.interface),
                 })
+        }
+    }
+}
+
+impl Execute<GetVrfOverlay> for DesiredStateRecorder {
+    type Output = Option<VrfOverlay>;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetVrfOverlay,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            Ok(match self.lock().vrf_overlays.get(&operation.vrf) {
+                Some(VrfOverlayState::Present(present)) => Some(present.clone()),
+                _ => None,
+            })
+        }
+    }
+}
+
+impl Execute<GetBgpVrf> for DesiredStateRecorder {
+    type Output = Option<BgpVrf>;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetBgpVrf,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            Ok(match self.lock().bgp_vrfs.get(&operation.vrf) {
+                Some(BgpVrfState::Present(present)) => Some(present.clone()),
+                _ => None,
+            })
         }
     }
 }
@@ -1129,6 +1278,50 @@ mod tests {
     }
 
     #[test]
+    fn overlays_and_bgp_instances_are_recorded_and_removed() {
+        use crate::{AddressFamily, Asn, DeviceOutput, Vni};
+        let blue = VrfName::new("blue").unwrap();
+        let overlay = VrfOverlay::new(blue.clone(), Vni::new(50100).unwrap())
+            .import_targets(["65000:1".parse().unwrap()])
+            .export_targets(["65000:2".parse().unwrap()]);
+        let instance = BgpVrf::new(
+            blue.clone(),
+            Asn::new(65000).unwrap(),
+            [AddressFamily::Ipv4],
+        )
+        .unwrap()
+        .overlay(true);
+        let recorder = DesiredStateRecorder::new("pe-1");
+        let program = vec![
+            DeviceOperation::EnsureVrfOverlay(EnsureVrfOverlay::new(overlay.clone())),
+            DeviceOperation::EnsureBgpVrf(EnsureBgpVrf::new(instance.clone())),
+            DeviceOperation::GetVrfOverlay(GetVrfOverlay::new(blue.clone())),
+            DeviceOperation::GetBgpVrf(GetBgpVrf::new(blue.clone())),
+        ];
+        assert!(!program[0].is_read() && program[2].is_read() && program[3].is_read());
+        let outputs = block_on(run(&recorder, program.clone())).unwrap();
+        assert_eq!(outputs[2], DeviceOutput::VrfOverlay(Some(overlay)));
+        assert_eq!(outputs[3], DeviceOutput::BgpVrf(Some(instance)));
+        let again = block_on(run(&recorder, program)).unwrap();
+        assert!(again.iter().all(|output| output.writes() == 0));
+        let json = recorder.state().to_json();
+        assert!(json.contains("\"vni\": 50100"));
+        assert!(json.contains("\"local_asn\": 65000"));
+        assert!(json.contains("\"overlay\": true"));
+
+        let removal = vec![
+            DeviceOperation::RemoveBgpVrf(RemoveBgpVrf::new(blue.clone())),
+            DeviceOperation::RemoveVrfOverlay(RemoveVrfOverlay::new(blue.clone())),
+            DeviceOperation::GetVrfOverlay(GetVrfOverlay::new(blue.clone())),
+        ];
+        let outputs = block_on(run(&recorder, removal)).unwrap();
+        assert_eq!(outputs[2], DeviceOutput::VrfOverlay(None));
+        let state = recorder.into_state();
+        assert_eq!(state.vrf_overlays[&blue], VrfOverlayState::Absent);
+        assert_eq!(state.bgp_vrfs[&blue], BgpVrfState::Absent);
+    }
+
+    #[test]
     fn vrfs_their_routes_and_memberships_are_recorded() {
         use crate::{
             AddressFamily, EnsureVrf, GetVrf, NextHop, RemoveVrf, SetInterfaceVrf, Vrf,
@@ -1393,7 +1586,7 @@ mod tests {
         ))
         .unwrap();
         let expected = r#"{
-  "schema": "network-device.desired-state/6",
+  "schema": "network-device.desired-state/7",
   "device": "leaf-1",
   "policies": [
     {
@@ -1430,6 +1623,8 @@ mod tests {
     }
   ],
   "vrfs": [],
+  "vrf_overlays": [],
+  "bgp_vrfs": [],
   "vlans": [],
   "interfaces": [
     {

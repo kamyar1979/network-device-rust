@@ -96,6 +96,14 @@ impl VlanName {
     }
 }
 
+impl FromStr for VlanName {
+    type Err = VlanNameError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::new(value)
+    }
+}
+
 impl TryFrom<&str> for VlanName {
     type Error = VlanNameError;
 
