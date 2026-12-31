@@ -1,9 +1,10 @@
 //! Typed imperative operations and their embedded DSL composition.
 
 use crate::{
-    AccessList, AccessListName, BandwidthLimits, BandwidthPolicy, BgpVrf, DeviceError,
-    InterfaceAddress, InterfaceAddressSet, InterfaceName, PolicyName, PolicyScope, StaticRoute,
-    StaticRouteKey, SwitchPortMode, Vlan, VlanId, Vrf, VrfMembership, VrfName, VrfOverlay,
+    AccessList, AccessListName, AddressFamily, BandwidthLimits, BandwidthPolicy, BgpNeighbor,
+    BgpPassword, BgpVrf, DeviceError, InterfaceAddress, InterfaceAddressSet, InterfaceName,
+    PolicyName, PolicyScope, PrefixList, PrefixListName, StaticRoute, StaticRouteKey,
+    SwitchPortMode, Vlan, VlanId, Vrf, VrfMembership, VrfName, VrfOverlay,
 };
 use std::future::Future;
 use std::net::IpAddr;
@@ -461,6 +462,110 @@ impl GetBgpVrf {
     /// Creates the operation for one VRF.
     pub const fn new(vrf: VrfName) -> Self {
         Self { vrf }
+    }
+}
+
+/// Converging operation: the prefix list exists with exactly these entries.
+/// Neighbours using it filter by the new entries without losing their session.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnsurePrefixList {
+    /// Desired list.
+    pub list: PrefixList,
+}
+
+impl EnsurePrefixList {
+    /// Creates the operation for one list.
+    pub const fn new(list: PrefixList) -> Self {
+        Self { list }
+    }
+}
+
+/// Converging operation: the device has no prefix list of this name; removing
+/// a missing one succeeds. A driver refuses while something uses the list, so
+/// no neighbour is left without its filter.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemovePrefixList {
+    /// Name of the list to remove.
+    pub name: PrefixListName,
+    /// Address family of the list.
+    pub family: AddressFamily,
+}
+
+impl RemovePrefixList {
+    /// Creates the operation for one list.
+    pub const fn new(name: PrefixListName, family: AddressFamily) -> Self {
+        Self { name, family }
+    }
+}
+
+/// Converging operation: the VRF has this BGP neighbour with exactly these
+/// settings, and with this password or none.
+///
+/// The VRF's BGP instance must exist and carry the neighbour's address family,
+/// and so must the prefix list it accepts; a driver rejects the operation
+/// otherwise, and when the neighbour's AS number is the device's own.
+///
+/// A driver ensures that
+/// - the session never runs without its filter and limit, not even at first;
+/// - every route that passes the filter counts towards the limit;
+/// - a neighbour that already matches keeps its session, also when the device
+///   does not return the password for comparison;
+/// - replacing the neighbour's AS number works without any other setting.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EnsureBgpNeighbor {
+    /// Desired neighbour.
+    pub neighbor: BgpNeighbor,
+    /// Password of the session; `None` for a session without one.
+    pub password: Option<BgpPassword>,
+}
+
+impl EnsureBgpNeighbor {
+    /// Creates the operation for a neighbour without a password.
+    pub const fn new(neighbor: BgpNeighbor) -> Self {
+        Self {
+            neighbor,
+            password: None,
+        }
+    }
+
+    /// Sets the session's password.
+    pub fn password(mut self, password: BgpPassword) -> Self {
+        self.password = Some(password);
+        self
+    }
+}
+
+/// Converging operation: the VRF has no BGP neighbour at this address;
+/// removing a missing one succeeds. Its prefix list stays.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RemoveBgpNeighbor {
+    /// VRF of the neighbour.
+    pub vrf: VrfName,
+    /// Address of the neighbour.
+    pub peer: IpAddr,
+}
+
+impl RemoveBgpNeighbor {
+    /// Creates the operation for one neighbour.
+    pub const fn new(vrf: VrfName, peer: IpAddr) -> Self {
+        Self { vrf, peer }
+    }
+}
+
+/// Reads a BGP neighbour's settings and session, or `None` when the VRF has
+/// no such neighbour. The password is never returned.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GetBgpNeighbor {
+    /// VRF of the neighbour.
+    pub vrf: VrfName,
+    /// Address of the neighbour.
+    pub peer: IpAddr,
+}
+
+impl GetBgpNeighbor {
+    /// Creates the operation for one neighbour.
+    pub const fn new(vrf: VrfName, peer: IpAddr) -> Self {
+        Self { vrf, peer }
     }
 }
 

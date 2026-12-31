@@ -18,6 +18,11 @@ use crate::{
     SetInterfaceBandwidthLimit, SetInterfaceDescription, SetInterfaceState, StaticRoute,
 };
 use crate::{
+    AddressFamily, BgpNeighbor, BgpNeighborState, BgpSessionState, EnsureBgpNeighbor,
+    EnsurePrefixList, GetBgpNeighbor, PrefixList, PrefixListName, RemoveBgpNeighbor,
+    RemovePrefixList,
+};
+use crate::{
     BgpVrf, EnsureBgpVrf, EnsureInterfaceAddress, EnsureVrf, EnsureVrfOverlay, GetBgpVrf,
     GetInterfaceAddresses, GetInterfaceLayer, GetVrf, GetVrfOverlay, InterfaceAddress,
     InterfaceLayer, RemoveBgpVrf, RemoveInterfaceAddress, RemoveVrf, RemoveVrfOverlay,
@@ -34,7 +39,7 @@ use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// Schema identifier written into every rendered document.
-pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/7";
+pub const DESIRED_STATE_SCHEMA: &str = "network-device.desired-state/8";
 
 /// Whether an entry must exist or must be absent.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -87,6 +92,30 @@ pub enum BgpVrfState {
     /// The instance must exist exactly like this.
     Present(BgpVrf),
     /// The VRF must have no BGP instance.
+    Absent,
+}
+
+/// A prefix list that must exist with these entries, or must be absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum PrefixListState {
+    /// The list must exist exactly like this.
+    Present(PrefixList),
+    /// The list must be absent.
+    Absent,
+}
+
+/// A BGP neighbour that must exist with these settings, or must be absent.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum BgpNeighborRecord {
+    /// The neighbour must exist exactly like this.
+    Present {
+        /// Settings of the neighbour.
+        neighbor: BgpNeighbor,
+        /// Whether the session uses a password. The password itself is not
+        /// recorded, so a change of password alone is not seen as a change.
+        password_protected: bool,
+    },
+    /// The VRF must have no neighbour at this address.
     Absent,
 }
 
@@ -168,6 +197,10 @@ pub struct DesiredState {
     pub vrf_overlays: BTreeMap<VrfName, VrfOverlayState>,
     /// BGP instances of VRFs, by VRF.
     pub bgp_vrfs: BTreeMap<VrfName, BgpVrfState>,
+    /// Prefix lists defined on (or removed from) the device, by family and name.
+    pub prefix_lists: BTreeMap<(AddressFamily, PrefixListName), PrefixListState>,
+    /// BGP neighbours, by VRF and address.
+    pub bgp_neighbors: BTreeMap<(VrfName, IpAddr), BgpNeighborRecord>,
     /// VLANs defined on (or removed from) the device.
     pub vlans: BTreeMap<VlanId, VlanState>,
     /// Static routes that must exist or be absent, by identity.
@@ -355,6 +388,24 @@ impl DesiredState {
                 ),
             ),
             (
+                "prefix_lists",
+                Json::Array(
+                    self.prefix_lists
+                        .iter()
+                        .map(|((family, name), state)| prefix_list_json(*family, name, state))
+                        .collect(),
+                ),
+            ),
+            (
+                "bgp_neighbors",
+                Json::Array(
+                    self.bgp_neighbors
+                        .iter()
+                        .map(|((vrf, peer), state)| bgp_neighbor_json(vrf, *peer, state))
+                        .collect(),
+                ),
+            ),
+            (
                 "vlans",
                 Json::Array(
                     self.vlans
@@ -435,6 +486,74 @@ impl DesiredState {
     fn interface(&mut self, name: &InterfaceName) -> &mut InterfaceState {
         self.interfaces.entry(name.clone()).or_default()
     }
+}
+
+fn prefix_list_json(family: AddressFamily, name: &PrefixListName, state: &PrefixListState) -> Json {
+    let mut fields = vec![
+        ("name", Json::from(name.as_str())),
+        ("address_family", Json::from(family.as_str())),
+    ];
+    match state {
+        PrefixListState::Present(list) => {
+            fields.push(("ensure", Json::from("present")));
+            fields.push((
+                "entries",
+                Json::Array(
+                    list.entries()
+                        .iter()
+                        .map(|entry| {
+                            Json::Object(vec![
+                                ("network", Json::String(entry.network().to_string())),
+                                ("longest", Json::Number(u64::from(entry.longest()))),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ));
+        }
+        PrefixListState::Absent => fields.push(("ensure", Json::from("absent"))),
+    }
+    Json::Object(fields)
+}
+
+fn bgp_neighbor_json(vrf: &VrfName, peer: IpAddr, state: &BgpNeighborRecord) -> Json {
+    let mut fields = vec![
+        ("vrf", Json::from(vrf.as_str())),
+        ("peer", Json::String(peer.to_string())),
+    ];
+    match state {
+        BgpNeighborRecord::Present {
+            neighbor,
+            password_protected,
+        } => {
+            let limit = neighbor.limit();
+            fields.extend([
+                ("ensure", Json::from("present")),
+                (
+                    "peer_asn",
+                    Json::Number(u64::from(neighbor.peer_asn().get())),
+                ),
+                ("accept", Json::from(neighbor.accept().as_str())),
+                (
+                    "maximum_prefixes",
+                    Json::Number(u64::from(limit.maximum.get())),
+                ),
+                (
+                    "restart_after_minutes",
+                    Json::Number(u64::from(limit.restart_after_minutes.get())),
+                ),
+                ("advertise", Json::from(neighbor.advertisement().as_str())),
+                ("as_override", Json::Bool(neighbor.overrides_as())),
+                ("password_protected", Json::Bool(*password_protected)),
+                (
+                    "description",
+                    neighbor.description_text().map_or(Json::Null, Json::from),
+                ),
+            ]);
+        }
+        BgpNeighborRecord::Absent => fields.push(("ensure", Json::from("absent"))),
+    }
+    Json::Object(fields)
 }
 
 fn presence_json(presence: Presence) -> Json {
@@ -746,6 +865,29 @@ recorded!(RemoveBgpVrf, |state, op| put(
     op.vrf,
     BgpVrfState::Absent
 ));
+recorded!(EnsurePrefixList, |state, op| put(
+    &mut state.prefix_lists,
+    (op.list.family(), op.list.name().clone()),
+    PrefixListState::Present(op.list)
+));
+recorded!(RemovePrefixList, |state, op| put(
+    &mut state.prefix_lists,
+    (op.family, op.name),
+    PrefixListState::Absent
+));
+recorded!(EnsureBgpNeighbor, |state, op| put(
+    &mut state.bgp_neighbors,
+    (op.neighbor.vrf().clone(), op.neighbor.peer()),
+    BgpNeighborRecord::Present {
+        password_protected: op.password.is_some(),
+        neighbor: op.neighbor,
+    }
+));
+recorded!(RemoveBgpNeighbor, |state, op| put(
+    &mut state.bgp_neighbors,
+    (op.vrf, op.peer),
+    BgpNeighborRecord::Absent
+));
 recorded!(EnsureVlan, |state, op| put(
     &mut state.vlans,
     op.vlan.id(),
@@ -929,6 +1071,35 @@ impl Execute<GetBgpVrf> for DesiredStateRecorder {
                 Some(BgpVrfState::Present(present)) => Some(present.clone()),
                 _ => None,
             })
+        }
+    }
+}
+
+/// A recorded neighbour has no session, so its state reads as idle.
+impl Execute<GetBgpNeighbor> for DesiredStateRecorder {
+    type Output = Option<BgpNeighborState>;
+
+    #[allow(clippy::manual_async_fn)]
+    fn execute<'a>(
+        &'a self,
+        operation: GetBgpNeighbor,
+    ) -> impl Future<Output = Result<Self::Output, Self::Error>> + Send + 'a {
+        async move {
+            let state = self.lock();
+            Ok(
+                match state.bgp_neighbors.get(&(operation.vrf, operation.peer)) {
+                    Some(BgpNeighborRecord::Present {
+                        neighbor,
+                        password_protected,
+                    }) => Some(BgpNeighborState {
+                        settings: Some(neighbor.clone()),
+                        password_protected: *password_protected,
+                        session: BgpSessionState::Idle,
+                        accepted_prefixes: None,
+                    }),
+                    _ => None,
+                },
+            )
         }
     }
 }
@@ -1322,6 +1493,84 @@ mod tests {
     }
 
     #[test]
+    fn bgp_neighbours_and_their_filters_are_recorded_without_the_password() {
+        use crate::{Asn, BgpAdvertisement, BgpPassword, PrefixLimit, PrefixMatch};
+        use std::num::{NonZeroU16, NonZeroU32};
+        let blue = VrfName::new("blue").unwrap();
+        let peer: IpAddr = "192.0.2.2".parse().unwrap();
+        let filter = PrefixListName::new("blue_hq").unwrap();
+        let list = PrefixList::new(
+            filter.clone(),
+            [PrefixMatch::new("10.20.0.0/16".parse().unwrap(), 24).unwrap()],
+        )
+        .unwrap();
+        let neighbor = BgpNeighbor::new(
+            blue.clone(),
+            peer,
+            Asn::new(64512).unwrap(),
+            filter.clone(),
+            PrefixLimit::new(NonZeroU32::new(100).unwrap(), NonZeroU16::new(30).unwrap()),
+        )
+        .advertise(BgpAdvertisement::DefaultRoute)
+        .as_override(true)
+        .description("headquarters");
+        let recorder = DesiredStateRecorder::new("pe-1");
+        let program = vec![
+            DeviceOperation::EnsurePrefixList(EnsurePrefixList::new(list)),
+            DeviceOperation::EnsureBgpNeighbor(
+                EnsureBgpNeighbor::new(neighbor.clone())
+                    .password(BgpPassword::new("s3cret").unwrap()),
+            ),
+            DeviceOperation::GetBgpNeighbor(GetBgpNeighbor::new(blue.clone(), peer)),
+        ];
+        assert!(!format!("{program:?}").contains("s3cret"));
+        assert!(!program[1].is_read() && program[2].is_read());
+        let outputs = block_on(run(&recorder, program.clone())).unwrap();
+        assert_eq!(
+            outputs[2],
+            DeviceOutput::BgpNeighbor(Some(BgpNeighborState {
+                settings: Some(neighbor),
+                password_protected: true,
+                session: BgpSessionState::Idle,
+                accepted_prefixes: None,
+            }))
+        );
+        let again = block_on(run(&recorder, program)).unwrap();
+        assert!(again.iter().all(|output| output.writes() == 0));
+        let json = recorder.state().to_json();
+        for expected in [
+            "\"network\": \"10.20.0.0/16\"",
+            "\"longest\": 24",
+            "\"maximum_prefixes\": 100",
+            "\"advertise\": \"default_route\"",
+            "\"password_protected\": true",
+        ] {
+            assert!(json.contains(expected), "{expected}");
+        }
+        assert!(!json.contains("s3cret"));
+
+        let removal = vec![
+            DeviceOperation::RemoveBgpNeighbor(RemoveBgpNeighbor::new(blue.clone(), peer)),
+            DeviceOperation::RemovePrefixList(RemovePrefixList::new(
+                filter.clone(),
+                AddressFamily::Ipv4,
+            )),
+            DeviceOperation::GetBgpNeighbor(GetBgpNeighbor::new(blue.clone(), peer)),
+        ];
+        let outputs = block_on(run(&recorder, removal)).unwrap();
+        assert_eq!(outputs[2], DeviceOutput::BgpNeighbor(None));
+        let state = recorder.into_state();
+        assert_eq!(
+            state.bgp_neighbors[&(blue, peer)],
+            BgpNeighborRecord::Absent
+        );
+        assert_eq!(
+            state.prefix_lists[&(AddressFamily::Ipv4, filter)],
+            PrefixListState::Absent
+        );
+    }
+
+    #[test]
     fn vrfs_their_routes_and_memberships_are_recorded() {
         use crate::{
             AddressFamily, EnsureVrf, GetVrf, NextHop, RemoveVrf, SetInterfaceVrf, Vrf,
@@ -1586,7 +1835,7 @@ mod tests {
         ))
         .unwrap();
         let expected = r#"{
-  "schema": "network-device.desired-state/7",
+  "schema": "network-device.desired-state/8",
   "device": "leaf-1",
   "policies": [
     {
@@ -1625,6 +1874,8 @@ mod tests {
   "vrfs": [],
   "vrf_overlays": [],
   "bgp_vrfs": [],
+  "prefix_lists": [],
+  "bgp_neighbors": [],
   "vlans": [],
   "interfaces": [
     {

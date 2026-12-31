@@ -27,6 +27,8 @@ persistence, IaC tool dependencies, or async runtime.
 | `EnsureVrf`, `RemoveVrf` | The VRF exists with exactly this route distinguisher, route targets and address families / is absent (refused while an interface is a member) | `Change` |
 | `EnsureVrfOverlay`, `RemoveVrfOverlay` | The VRF is carried between devices with exactly this VNI and these EVPN route targets (refused without a tunnel endpoint) / is local to the device | `Change` |
 | `EnsureBgpVrf`, `RemoveBgpVrf` | The VRF has a BGP instance announcing its connected and static routes, over its overlay too when asked (refused when the device runs no BGP, or another AS number) / has none (refused while it has neighbours) | `Change` |
+| `EnsurePrefixList`, `RemovePrefixList` | The prefix list exists with exactly these entries / is absent (refused while in use) | `Change` |
+| `EnsureBgpNeighbor`, `RemoveBgpNeighbor` | The VRF has this BGP neighbour with exactly these settings and this password or none, never unfiltered or unlimited, and keeping its session when nothing changed (refused without the VRF's BGP instance or the prefix list) / has no neighbour at this address | `Change` |
 | `SetInterfaceAddresses` | The interface holds exactly this `InterfaceAddressSet` in its current routing table; other addresses are removed, an empty set removes all | `Change` |
 | `SetInterfaceLayer` | The interface is a routed (layer-3) port or a switch (layer-2) port; making it switched is refused while it holds addresses or belongs to a VRF | `Change` |
 | `EnsureVlan`, `RemoveVlan` | The VLAN exists with exactly this name / is absent (refused for the default VLAN) | `Change` |
@@ -45,6 +47,7 @@ persistence, IaC tool dependencies, or async runtime.
 | `GetVrf` | Read | `Option<Vrf>` |
 | `GetVrfOverlay` | Read | `Option<VrfOverlay>` |
 | `GetBgpVrf` | Read | `Option<BgpVrf>` |
+| `GetBgpNeighbor` | Read: settings, session state and accepted routes, never the password | `Option<BgpNeighborState>` |
 | `GetInterfaceLayer` | Read: routed or switched | `InterfaceLayer` |
 | `GetVlan` | Read | `Option<Vlan>` |
 | `GetSwitchPort` | Read: access or trunk settings | `SwitchPortMode` |
@@ -119,7 +122,7 @@ std::fs::write("leaf-1.json", recorder.into_state().to_json())?;
 ```
 
 `DesiredState::to_json` renders a neutral document with the schema
-`network-device.desired-state/7`: pretty-printed JSON with fixed key order
+`network-device.desired-state/8`: pretty-printed JSON with fixed key order
 and sorted entries, so the same state always renders the same bytes and
 changes diff cleanly. Tool-specific IaC (Terraform, Ansible, vendor
 templates) is generated from this document or from `DesiredState` by an
@@ -285,6 +288,10 @@ types.
   values (`65000:100`, `192.0.2.1:7`, `4200000000:7`).
 - `Vni` is 1 to 16777215 and `Asn` 1 to 4294967295; `BgpVrf` carries at least
   one address family.
+- `PrefixList` holds networks of one address family, each with the longest
+  prefix length it matches. `BgpNeighbor` always names one as its filter and has
+  a `PrefixLimit`. `BgpPassword` is only written: no
+  `Debug` form, error, read or recorded state contains it.
 - `StaticRoute` is a `StaticRouteKey` (VRF or global table, destination, and
   an address or discard `NextHop` of the destination's family) with an
   administrative distance and an optional tag. `RemoveStaticRoute` takes the

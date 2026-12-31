@@ -15,6 +15,10 @@ use crate::{
     SetInterfaceDescription, SetInterfaceState,
 };
 use crate::{
+    BgpNeighborState, EnsureBgpNeighbor, EnsurePrefixList, GetBgpNeighbor, RemoveBgpNeighbor,
+    RemovePrefixList,
+};
+use crate::{
     BgpVrf, EnsureBgpVrf, EnsureInterfaceAddress, EnsureVrf, EnsureVrfOverlay, GetBgpVrf,
     GetInterfaceAddresses, GetInterfaceLayer, GetVrf, GetVrfOverlay, InterfaceAddress,
     InterfaceLayer, RemoveBgpVrf, RemoveInterfaceAddress, RemoveVrf, RemoveVrfOverlay,
@@ -84,6 +88,16 @@ pub enum DeviceOperation {
     RemoveBgpVrf(RemoveBgpVrf),
     /// See [`GetBgpVrf`].
     GetBgpVrf(GetBgpVrf),
+    /// See [`EnsurePrefixList`].
+    EnsurePrefixList(EnsurePrefixList),
+    /// See [`RemovePrefixList`].
+    RemovePrefixList(RemovePrefixList),
+    /// See [`EnsureBgpNeighbor`].
+    EnsureBgpNeighbor(EnsureBgpNeighbor),
+    /// See [`RemoveBgpNeighbor`].
+    RemoveBgpNeighbor(RemoveBgpNeighbor),
+    /// See [`GetBgpNeighbor`].
+    GetBgpNeighbor(GetBgpNeighbor),
     /// See [`EnsureInterfaceAddress`].
     EnsureInterfaceAddress(EnsureInterfaceAddress),
     /// See [`RemoveInterfaceAddress`].
@@ -138,6 +152,11 @@ impl DeviceOperation {
             Self::EnsureBgpVrf(_) => "ensure_bgp_vrf",
             Self::RemoveBgpVrf(_) => "remove_bgp_vrf",
             Self::GetBgpVrf(_) => "get_bgp_vrf",
+            Self::EnsurePrefixList(_) => "ensure_prefix_list",
+            Self::RemovePrefixList(_) => "remove_prefix_list",
+            Self::EnsureBgpNeighbor(_) => "ensure_bgp_neighbor",
+            Self::RemoveBgpNeighbor(_) => "remove_bgp_neighbor",
+            Self::GetBgpNeighbor(_) => "get_bgp_neighbor",
             Self::EnsureInterfaceAddress(_) => "ensure_interface_address",
             Self::RemoveInterfaceAddress(_) => "remove_interface_address",
             Self::GetInterfaceAddresses(_) => "get_interface_addresses",
@@ -163,6 +182,7 @@ impl DeviceOperation {
                 | Self::GetVrf(_)
                 | Self::GetVrfOverlay(_)
                 | Self::GetBgpVrf(_)
+                | Self::GetBgpNeighbor(_)
                 | Self::GetInterfaceAddresses(_)
                 | Self::GetInterfaceLayer(_)
                 | Self::GetVlan(_)
@@ -190,6 +210,8 @@ pub enum DeviceOutput {
     VrfOverlay(Option<VrfOverlay>),
     /// Result of [`GetBgpVrf`]; `None` when the VRF has no BGP instance.
     BgpVrf(Option<BgpVrf>),
+    /// Result of [`GetBgpNeighbor`]; `None` when the VRF has no such neighbour.
+    BgpNeighbor(Option<BgpNeighborState>),
     /// Result of [`GetInterfaceAddresses`].
     InterfaceAddresses(Vec<InterfaceAddress>),
     /// Result of [`GetInterfaceLayer`].
@@ -253,6 +275,11 @@ pub trait NeutralDriver:
     + Execute<EnsureBgpVrf, Output = Change>
     + Execute<RemoveBgpVrf, Output = Change>
     + Execute<GetBgpVrf, Output = Option<BgpVrf>>
+    + Execute<EnsurePrefixList, Output = Change>
+    + Execute<RemovePrefixList, Output = Change>
+    + Execute<EnsureBgpNeighbor, Output = Change>
+    + Execute<RemoveBgpNeighbor, Output = Change>
+    + Execute<GetBgpNeighbor, Output = Option<BgpNeighborState>>
     + Execute<EnsureInterfaceAddress, Output = Change>
     + Execute<RemoveInterfaceAddress, Output = Change>
     + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
@@ -295,6 +322,11 @@ impl<T> NeutralDriver for T where
         + Execute<EnsureBgpVrf, Output = Change>
         + Execute<RemoveBgpVrf, Output = Change>
         + Execute<GetBgpVrf, Output = Option<BgpVrf>>
+        + Execute<EnsurePrefixList, Output = Change>
+        + Execute<RemovePrefixList, Output = Change>
+        + Execute<EnsureBgpNeighbor, Output = Change>
+        + Execute<RemoveBgpNeighbor, Output = Change>
+        + Execute<GetBgpNeighbor, Output = Option<BgpNeighborState>>
         + Execute<EnsureInterfaceAddress, Output = Change>
         + Execute<RemoveInterfaceAddress, Output = Change>
         + Execute<GetInterfaceAddresses, Output = Vec<InterfaceAddress>>
@@ -465,6 +497,36 @@ impl<T: NeutralDriver> DynDriver for T {
                     Execute::<GetBgpVrf>::execute(self, operation)
                         .await
                         .map(DeviceOutput::BgpVrf)
+                        .map_err(boxed)
+                }
+                DeviceOperation::EnsurePrefixList(operation) => {
+                    Execute::<EnsurePrefixList>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::RemovePrefixList(operation) => {
+                    Execute::<RemovePrefixList>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::EnsureBgpNeighbor(operation) => {
+                    Execute::<EnsureBgpNeighbor>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::RemoveBgpNeighbor(operation) => {
+                    Execute::<RemoveBgpNeighbor>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::Change)
+                        .map_err(boxed)
+                }
+                DeviceOperation::GetBgpNeighbor(operation) => {
+                    Execute::<GetBgpNeighbor>::execute(self, operation)
+                        .await
+                        .map(DeviceOutput::BgpNeighbor)
                         .map_err(boxed)
                 }
                 DeviceOperation::GetVrf(operation) => Execute::<GetVrf>::execute(self, operation)
